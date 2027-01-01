@@ -59,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -119,9 +120,9 @@ fun FloatingOnyxChatOverlay(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val maxWidthPx = with(density) { maxWidth.toPx() }
         val maxHeightPx = with(density) { maxHeight.toPx() }
-        val orbSizePx = with(density) { 68.dp.toPx() }
-        val marginPx = with(density) { 14.dp.toPx() }
-        val bottomReservePx = with(density) { 96.dp.toPx() }
+        val orbSizePx = with(density) { 48.dp.toPx() }
+        val marginPx = with(density) { 12.dp.toPx() }
+        val bottomReservePx = with(density) { 92.dp.toPx() }
 
         // Default position: bottom-right above navigation bar
         val resolvedX = if (offsetX < 0f) {
@@ -154,9 +155,9 @@ fun FloatingOnyxChatOverlay(
 
             Surface(
                 shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.96f),
-                tonalElevation = 10.dp,
-                shadowElevation = 14.dp,
+                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.84f),
+                tonalElevation = 8.dp,
+                shadowElevation = 12.dp,
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .fillMaxWidth()
@@ -375,16 +376,17 @@ fun FloatingOnyxChatOverlay(
             }
         }
 
-        // Draggable Floating 3D Orb (when collapsed)
+        // Draggable Floating 3D Orb (30% smaller at 48.dp & translucent glass look)
         if (!isExpanded) {
             Box(
                 modifier = Modifier
                     .offset { IntOffset(resolvedX.roundToInt(), resolvedY.roundToInt()) }
-                    .size(68.dp)
-                    .shadow(elevation = 12.dp, shape = CircleShape)
+                    .size(48.dp)
+                    .graphicsLayer { alpha = if (isAwakeActive) 0.86f else 0.56f }
+                    .shadow(elevation = 6.dp, shape = CircleShape)
                     .clip(CircleShape)
-                    .background(Color(0xFF071122))
-                    .border(width = 2.dp, color = ringColor, shape = CircleShape)
+                    .background(Color(0x88071122))
+                    .border(width = 1.5.dp, color = ringColor.copy(alpha = 0.78f), shape = CircleShape)
                     .pointerInput(Unit) {
                         detectDragGestures { change, dragAmount ->
                             change.consume()
@@ -411,16 +413,16 @@ fun FloatingOnyxChatOverlay(
                         isAwakeActive -> CompanionAnimationState.LISTEN
                         else -> CompanionAnimationState.IDLE
                     },
-                    modifier = Modifier.size(62.dp),
+                    modifier = Modifier.size(44.dp),
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(10.dp)
+                        .padding(5.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
-                        .background(ringColor)
-                        .border(1.dp, Color(0xFF071122), CircleShape),
+                        .background(ringColor.copy(alpha = 0.9f))
+                        .border(1.dp, Color(0xAA071122), CircleShape),
                 )
             }
         }

@@ -122,6 +122,7 @@ fun CompanionScreen(
     onOpenAutomate: () -> Unit,
     onOpenSettings: () -> Unit,
     onWakeOrSleepClick: () -> Unit,
+    onToggleSystemOverlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val persona = preferences.selectedCompanion
@@ -259,6 +260,36 @@ fun CompanionScreen(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = chipColor,
+                        )
+                    }
+                }
+            }
+            item {
+                val running = uiState.isSystemOverlayRunning
+                val floatColor = if (running) EmeraldPulse else MaterialTheme.colorScheme.tertiary
+                Surface(
+                    shape = CircleShape,
+                    color = floatColor.copy(alpha = if (running) 0.24f else 0.14f),
+                    modifier = Modifier
+                        .border(1.dp, floatColor.copy(alpha = 0.7f), CircleShape)
+                        .clickable(onClick = onToggleSystemOverlay)
+                        .testTag("telemetry_float_overlay_chip"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInNew,
+                            contentDescription = null,
+                            tint = floatColor,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (running) "Orb ON (All Apps)" else "Float Over Apps",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = floatColor,
                         )
                     }
                 }

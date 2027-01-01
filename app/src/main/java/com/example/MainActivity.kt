@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.view.WindowManager
@@ -241,6 +242,63 @@ private fun OnyxRoot(
         }
     }
 
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.toggleSystemOverlay()
+    }
+
+    val allPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { _ ->
+        viewModel.refreshOverlayStatus()
+        if (!uiState.hasOverlayPermission) {
+            viewModel.toggleSystemOverlay()
+        } else if (!uiState.isDefaultAssistant) {
+            viewModel.openDefaultAssistantSettings()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("All permissions granted!")
+            }
+        }
+    }
+
+    val onGrantAllPermissions: () -> Unit = {
+        val missingRuntime = buildList {
+            if (!hasMicPermission()) add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        when {
+            missingRuntime.isNotEmpty() -> allPermLauncher.launch(missingRuntime.toTypedArray())
+            !uiState.hasOverlayPermission -> viewModel.toggleSystemOverlay()
+            !uiState.isDefaultAssistant -> viewModel.openDefaultAssistantSettings()
+            else -> scope.launch {
+                snackbarHostState.showSnackbar("All Onyx permissions are already active!")
+            }
+        }
+    }
+
+    val onToggleSystemOverlay: () -> Unit = {
+        val needsNotif = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !uiState.isSystemOverlayRunning &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsNotif && uiState.hasOverlayPermission) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.toggleSystemOverlay()
+        }
+    }
+
     val onWakeOrSleepClick: () -> Unit = {
         if (uiState.isAwakeActive) {
             viewModel.putOnyxToSleep(speakFarewell = true)
@@ -365,6 +423,7 @@ private fun OnyxRoot(
                                 onOpenAutomate = { viewModel.selectTab(NavTab.AUTOMATE) },
                                 onOpenSettings = { viewModel.selectTab(NavTab.SETTINGS) },
                                 onWakeOrSleepClick = onWakeOrSleepClick,
+                                onToggleSystemOverlay = onToggleSystemOverlay,
                             )
 
                             NavTab.AUTOMATE -> AutomateScreen(
@@ -427,6 +486,8 @@ private fun OnyxRoot(
                                 onToggleFloatingChat = viewModel::setFloatingChatEnabled,
                                 onWakeOrSleepClick = onWakeOrSleepClick,
                                 onOpenDefaultAssistantSettings = viewModel::openDefaultAssistantSettings,
+                                onToggleSystemOverlay = onToggleSystemOverlay,
+                                onGrantAllPermissions = onGrantAllPermissions,
                             )
                         }
                     }

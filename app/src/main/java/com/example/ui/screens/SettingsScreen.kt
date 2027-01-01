@@ -106,6 +106,8 @@ fun SettingsScreen(
     onToggleFloatingChat: (Boolean) -> Unit,
     onWakeOrSleepClick: () -> Unit,
     onOpenDefaultAssistantSettings: () -> Unit,
+    onToggleSystemOverlay: () -> Unit,
+    onGrantAllPermissions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -323,15 +325,73 @@ fun SettingsScreen(
                     Text(if (uiState.isDefaultAssistant) "Default ✓" else "Set Default")
                 }
             }
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onToggleSystemOverlay,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_system_overlay_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Assistant,
+                    contentDescription = null,
+                    tint = if (uiState.isSystemOverlayRunning) EmeraldPulse else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        uiState.isSystemOverlayRunning -> "Stop Orb Over Other Apps"
+                        uiState.hasOverlayPermission -> "Show 3D Orb Over Other Apps"
+                        else -> "Allow & Float Orb Over Other Apps"
+                    }
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PermissionMiniChip("Mic", uiState.hasMicPermission, Modifier.weight(1f))
+                PermissionMiniChip("Alerts", uiState.hasNotificationPermission, Modifier.weight(1f))
+                PermissionMiniChip("Overlay", uiState.hasOverlayPermission, Modifier.weight(1f))
+                PermissionMiniChip("Assist", uiState.isDefaultAssistant, Modifier.weight(1f))
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            val allGranted = uiState.hasMicPermission &&
+                uiState.hasNotificationPermission &&
+                uiState.hasOverlayPermission &&
+                uiState.isDefaultAssistant
+            Button(
+                onClick = onGrantAllPermissions,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_grant_all_permissions_button"),
+            ) {
+                Icon(
+                    imageVector = if (allGranted) Icons.Filled.Check else Icons.Outlined.Shield,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (allGranted) "All Permissions Active" else "Grant All Permissions")
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = if (uiState.isAwakeActive) {
-                    "Active Mode ON: screen stays awake and listening until you say \"sleep\" or \"so jao\"."
-                } else {
-                    "Default Assistant: ${if (uiState.isDefaultAssistant) "Onyx is your active system assistant." else "Tap Set Default to open Android's assistant chooser."}"
+                text = when {
+                    uiState.isSystemOverlayRunning ->
+                        "Floating 3D Orb is live on top of all apps (30% smaller & translucent)."
+                    uiState.isAwakeActive ->
+                        "Active Mode ON: screen stays awake and listening until you say \"sleep\" or \"so jao\"."
+                    else ->
+                        "Android asks once for Mic, Alerts, Display Over Other Apps, and Default Assistant."
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (uiState.isAwakeActive || uiState.isDefaultAssistant) EmeraldPulse else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (uiState.isSystemOverlayRunning || uiState.isAwakeActive || allGranted) {
+                    EmeraldPulse
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
         }
 
@@ -808,5 +868,30 @@ private fun StatChip(
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         Text(value, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+    }
+}
+
+@Composable
+private fun PermissionMiniChip(
+    label: String,
+    granted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val tint = if (granted) EmeraldPulse else SolarAmber
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .border(1.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (granted) "✓ $label" else "• $label",
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }

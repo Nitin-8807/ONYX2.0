@@ -1,11 +1,17 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.assistant.DefaultAssistantHelper
 import com.example.core.audio.OnyxWakeWordManager
 import com.example.core.audio.VoiceController
+import com.example.core.overlay.OnyxFloatingOverlayService
+import com.example.core.overlay.SystemOverlayHelper
 import com.example.core.engine.BrainMemoryStats
 import com.example.core.engine.BrainRamProfile
 import com.example.core.engine.CrossScriptMatcher
@@ -95,6 +101,10 @@ data class JarvisUiState(
     val livePartialTranscript: String = "",
     val isFloatingChatExpanded: Boolean = false,
     val isDefaultAssistant: Boolean = false,
+    val hasOverlayPermission: Boolean = false,
+    val isSystemOverlayRunning: Boolean = false,
+    val hasMicPermission: Boolean = false,
+    val hasNotificationPermission: Boolean = false,
     val statusSnackbar: String? = null,
 )
 
@@ -157,7 +167,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         refreshTelemetry()
         refreshKeyStatus()
         refreshDefaultAssistantStatus()
+        refreshOverlayStatus()
         seedInitialDataIfNeeded()
+        viewModelScope.launch {
+            OnyxFloatingOverlayService.isRunning.collect { running ->
+                _uiState.update { it.copy(isSystemOverlayRunning = running) }
+            }
+        }
         viewModelScope.launch {
             preferences.collect { prefs ->
                 voiceController.setSpeechRate(prefs.speechRate)
@@ -794,8 +810,71 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         refreshDefaultAssistantStatus()
+        refreshOverlayStatus()
         if ((preferences.value.wakeWordEnabled || _uiState.value.isAwakeActive) && hasMicPermission) {
             wakeWordManager.startLoop()
+        }
+    }
+
+    fun refreshOverlayStatus() {
+        val micOk = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+        _uiState.update {
+            it.copy(
+                hasOverlayPermission = SystemOverlayHelper.canDrawOverlays(appContext),
+                isSystemOverlayRunning = OnyxFloatingOverlayService.isRunning.value,
+                hasMicPermission = micOk,
+                hasNotificationPermission = notifOk,
+            )
+        }
+    }
+
+    fun toggleSystemOverlay() {
+        if (!SystemOverlayHelper.canDrawOverlays(appContext)) {
+            val opened = SystemOverlayHelper.openOverlayPermissionSettings(appContext)
+            _uiState.update {
+                it.copy(
+                    hasOverlayPermission = false,
+                    statusSnackbar = if (opened) {
+                        "Enable \"Display over other apps\" for Onyx, then return and tap again."
+                    } else {
+                        "Open Android Settings → Apps → Onyx → Display over other apps."
+                    },
+                )
+            }
+            return
+        }
+        if (OnyxFloatingOverlayService.isRunning.value) {
+            SystemOverlayHelper.stopOverlay(appContext)
+            _uiState.update {
+                it.copy(
+                    isSystemOverlayRunning = false,
+                    statusSnackbar = "Stopped floating orb over other apps",
+                )
+            }
+        } else {
+            val started = SystemOverlayHelper.startOverlay(appContext)
+            _uiState.update {
+                it.copy(
+                    hasOverlayPermission = true,
+                    isSystemOverlayRunning = started,
+                    statusSnackbar = if (started) {
+                        "Floating 3D Onyx orb is now active over other apps!"
+                    } else {
+                        "Could not start floating orb. Check overlay permission."
+                    },
+                )
+            }
         }
     }
 

@@ -1,0 +1,763 @@
+package com.example.core.overlay
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.text.InputType
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.animation.LinearInterpolator
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.core.audio.OnyxWakeWordManager
+import com.example.core.engine.OnyxSystemActionExecutor
+import com.example.core.engine.OnyxTelemetryProvider
+import com.example.core.engine.SafetyFloorAndTaintGuard
+import com.example.core.security.SecureKeyStore
+import com.example.data.ai.HybridOnyxAiRepository
+import com.example.data.local.ConversationLogEntity
+import com.example.data.local.JarvisDatabase
+import com.example.data.local.LearnedMemoryEntity
+import com.example.data.local.PreferencesRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.min
+
+/**
+ * System-wide floating 3D Onyx Orb + Expandable Live Chat Box displayed over ANY app.
+ *
+ * Uses a lightweight custom Canvas 3D orb (tiny RAM footprint for 1–2 GB devices) and
+ * toggles FLAG_NOT_FOCUSABLE dynamically so underlying apps keep full touch/keyboard
+ * responsiveness while collapsed, and typing works cleanly when the chat box is expanded.
+ */
+class OnyxFloatingOverlayService : Service() {
+
+    private lateinit var windowManager: WindowManager
+    private lateinit var prefsRepo: PreferencesRepository
+    private lateinit var database: JarvisDatabase
+    private lateinit var aiRepository: HybridOnyxAiRepository
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var streamJob: Job? = null
+
+    private var orbView: View? = null
+    private var orbParams: WindowManager.LayoutParams? = null
+    private var orbCanvasView: Onyx3DOrbView? = null
+    private var miniOrbCanvasView: Onyx3DOrbView? = null
+
+    private var chatPanel: View? = null
+    private var chatParams: WindowManager.LayoutParams? = null
+    private var messagesContainer: LinearLayout? = null
+    private var messagesScroll: ScrollView? = null
+    private var inputField: EditText? = null
+    private var statusTextView: TextView? = null
+    private var activeBubbleView: TextView? = null
+
+    private var isExpanded = false
+    private var accentColorInt: Int = Color.parseColor("#00E5FF")
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        prefsRepo = PreferencesRepository(this)
+        database = JarvisDatabase.getInstance(this)
+        aiRepository = HybridOnyxAiRepository(SecureKeyStore(this))
+
+        createNotificationChannel()
+        startForeground(NOTIFICATION_ID, buildNotification())
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_EXPAND -> {
+                ensureOrbAttached()
+                expandChatBox()
+            }
+            else -> {
+                if (!Settings.canDrawOverlays(this)) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                ensureOrbAttached()
+            }
+        }
+        _isRunning.value = true
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        _isRunning.value = false
+        streamJob?.cancel()
+        orbCanvasView?.stopAnimation()
+        miniOrbCanvasView?.stopAnimation()
+        removeViewSafely(chatPanel)
+        removeViewSafely(orbView)
+        chatPanel = null
+        orbView = null
+        serviceScope.cancel()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun ensureOrbAttached() {
+        if (orbView != null) return
+
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        // 30% smaller than original 64dp orb
+        val orbSize = dp(45)
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            orbSize,
+            orbSize,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = resources.displayMetrics.widthPixels - orbSize - dp(12)
+            y = (resources.displayMetrics.heightPixels * 0.42f).toInt()
+        }
+
+        val container = FrameLayout(this)
+        val orb = Onyx3DOrbView(this, accentColorInt)
+        container.addView(
+            orb,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var dragged = false
+
+        container.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    dragged = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - initialTouchX
+                    val dy = event.rawY - initialTouchY
+                    if (!dragged && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        dragged = true
+                    }
+                    if (dragged) {
+                        val maxX = (resources.displayMetrics.widthPixels - orbSize).coerceAtLeast(0)
+                        val maxY = (resources.displayMetrics.heightPixels - orbSize - dp(48)).coerceAtLeast(0)
+                        params.x = (initialX + dx.toInt()).coerceIn(0, maxX)
+                        params.y = (initialY + dy.toInt()).coerceIn(dp(28), maxY)
+                        runCatching { windowManager.updateViewLayout(container, params) }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragged) {
+                        if (isExpanded) collapseChatBox() else expandChatBox()
+                    } else {
+                        // Gently snap orb to nearest left or right edge
+                        val screenMid = resources.displayMetrics.widthPixels / 2
+                        val maxX = (resources.displayMetrics.widthPixels - orbSize - dp(8)).coerceAtLeast(dp(8))
+                        params.x = if (params.x + orbSize / 2 < screenMid) dp(8) else maxX
+                        runCatching { windowManager.updateViewLayout(container, params) }
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        val attached = runCatching {
+            windowManager.addView(container, params)
+            true
+        }.onFailure {
+            Log.e(TAG, "Failed to attach floating orb", it)
+        }.getOrDefault(false)
+
+        if (attached) {
+            orbView = container
+            orbParams = params
+            orbCanvasView = orb
+            orb.startAnimation()
+        } else {
+            stopSelf()
+        }
+    }
+
+    private fun expandChatBox() {
+        if (isExpanded) return
+        isExpanded = true
+        orbCanvasView?.setAwakeVisual(true)
+
+        if (chatPanel == null) {
+            buildChatPanel()
+        }
+        val panel = chatPanel ?: return
+        val params = chatParams ?: return
+
+        runCatching {
+            windowManager.addView(panel, params)
+            panel.post {
+                inputField?.requestFocus()
+            }
+        }.onFailure {
+            Log.e(TAG, "Failed to attach floating chat box", it)
+            isExpanded = false
+        }
+    }
+
+    private fun collapseChatBox() {
+        if (!isExpanded) return
+        isExpanded = false
+        orbCanvasView?.setAwakeVisual(false)
+        inputField?.let { edit ->
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(edit.windowToken, 0)
+        }
+        removeViewSafely(chatPanel)
+    }
+
+    private fun buildChatPanel() {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val widthPx = min(resources.displayMetrics.widthPixels - dp(24), dp(360))
+        val heightPx = min((resources.displayMetrics.heightPixels * 0.50f).toInt(), dp(420))
+
+        chatParams = WindowManager.LayoutParams(
+            widthPx,
+            heightPx,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(76)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#C8081122"))
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), Color.parseColor("#8800E5FF"))
+            }
+            elevation = dp(10).toFloat()
+        }
+
+        // Header
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#33102442"))
+                cornerRadii = floatArrayOf(
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    0f, 0f, 0f, 0f,
+                )
+            }
+        }
+
+        val miniOrb = Onyx3DOrbView(this, accentColorInt).apply {
+            setAwakeVisual(true)
+            startAnimation()
+        }
+        miniOrbCanvasView = miniOrb
+        header.addView(miniOrb, LinearLayout.LayoutParams(dp(34), dp(34)))
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, dp(6), 0)
+        }
+        val title = TextView(this).apply {
+            text = "ONYX 3D • Floating"
+            setTextColor(Color.parseColor("#00E5FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val subtitle = TextView(this).apply {
+            text = "Active over any app • Type or tap Mic"
+            setTextColor(Color.parseColor("#A8B9D1"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        }
+        statusTextView = subtitle
+        titleCol.addView(title)
+        titleCol.addView(subtitle)
+        header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        val openAppBtn = TextView(this).apply {
+            text = "Open"
+            setTextColor(Color.parseColor("#00E5FF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setOnClickListener {
+                launchMainAppAwake()
+                collapseChatBox()
+            }
+        }
+        val closeBtn = TextView(this).apply {
+            text = "—"
+            setTextColor(Color.parseColor("#D8E4F5"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setOnClickListener { collapseChatBox() }
+        }
+        val sleepBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#FF7A7A"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setOnClickListener { stopSelf() }
+        }
+        header.addView(openAppBtn)
+        header.addView(closeBtn)
+        header.addView(sleepBtn)
+        root.addView(header)
+
+        // Messages ScrollView
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+        }
+        val msgContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        scroll.addView(msgContainer)
+        messagesScroll = scroll
+        messagesContainer = msgContainer
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        appendBubble(
+            text = "Onyx floating 3D chat box ready! Ask anything over any app — or type \"sleep\" to hide.",
+            isUser = false,
+        )
+
+        // Input bar
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#44101D33"))
+                cornerRadii = floatArrayOf(
+                    0f, 0f, 0f, 0f,
+                    dp(24).toFloat(), dp(24).toFloat(),
+                    dp(24).toFloat(), dp(24).toFloat(),
+                )
+            }
+        }
+
+        val micBtn = Button(this).apply {
+            text = "🎤"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setPadding(0, 0, 0, 0)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2A00E5FF"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#6600E5FF"))
+            }
+            setOnClickListener {
+                launchMainAppAwake()
+                collapseChatBox()
+            }
+        }
+        inputRow.addView(micBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
+
+        val edit = EditText(this).apply {
+            hint = "Ask Onyx…"
+            setHintTextColor(Color.parseColor("#7E95B4"))
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            imeOptions = EditorInfo.IME_ACTION_SEND
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#AA0D192B"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#55A8B9D1"))
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendOverlayPrompt(text.toString())
+                    setText("")
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        inputField = edit
+        val editLp = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginStart = dp(6)
+            marginEnd = dp(6)
+        }
+        inputRow.addView(edit, editLp)
+
+        val sendBtn = Button(this).apply {
+            text = "Send"
+            setTextColor(Color.parseColor("#04101D"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            isAllCaps = false
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#00E5FF"))
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(10), 0, dp(10), 0)
+            setOnClickListener {
+                val msg = edit.text.toString()
+                if (msg.isNotBlank()) {
+                    sendOverlayPrompt(msg)
+                    edit.setText("")
+                }
+            }
+        }
+        inputRow.addView(sendBtn, LinearLayout.LayoutParams(dp(64), dp(42)))
+
+        root.addView(inputRow)
+        chatPanel = root
+    }
+
+    private fun sendOverlayPrompt(raw: String) {
+        val prompt = raw.trim()
+        if (prompt.isEmpty()) return
+
+        if (OnyxWakeWordManager.matchesSleepPhrase(prompt.lowercase())) {
+            collapseChatBox()
+            return
+        }
+
+        val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
+        appendBubble(safePrompt, isUser = true)
+        val replyBubble = appendBubble("Thinking…", isUser = false)
+        activeBubbleView = replyBubble
+        statusTextView?.text = "Reasoning…"
+
+        streamJob?.cancel()
+        streamJob = serviceScope.launch {
+            val prefs = prefsRepo.preferences.first()
+            val memories = database.learnedMemoryDao().getAllSnapshot()
+            val telemetry = OnyxTelemetryProvider.snapshot(applicationContext, isTorchOn = false)
+            var savedTaught = false
+
+            aiRepository.streamCompanionResponse(
+                prompt = prompt,
+                companion = prefs.selectedCompanion,
+                telemetry = telemetry,
+                learnedMemories = memories,
+                cloudAiMode = prefs.cloudAiMode,
+            ).collect { chunk ->
+                val text = chunk.accumulatedSpeech.ifBlank { "Connecting…" }
+                activeBubbleView?.text = text
+                scrollToBottom()
+
+                if (chunk.isComplete) {
+                    statusTextView?.text = "Active over any app • ${chunk.intentTag}"
+                    chunk.taughtFact?.let { (topic, fact) ->
+                        if (!savedTaught) {
+                            savedTaught = true
+                            val t = SafetyFloorAndTaintGuard.audit(topic).sanitizedText
+                            val f = SafetyFloorAndTaintGuard.audit(fact).sanitizedText
+                            database.learnedMemoryDao().insert(LearnedMemoryEntity(topic = t, fact = f))
+                        }
+                    }
+                    chunk.systemAction?.let { action ->
+                        if (!action.requiresConfirm) {
+                            OnyxSystemActionExecutor.execute(applicationContext, action)
+                        }
+                    }
+                    database.conversationLogDao().insert(
+                        ConversationLogEntity(
+                            companionName = prefs.selectedCompanion.displayName,
+                            prompt = safePrompt,
+                            response = chunk.accumulatedSpeech,
+                            dslScript = chunk.accumulatedDsl,
+                            safetyBadge = chunk.safetySeverity.name,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun appendBubble(text: String, isUser: Boolean): TextView {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (isUser) Gravity.END else Gravity.START
+            setPadding(0, dp(3), 0, dp(3))
+        }
+        val bubble = TextView(this).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            maxWidth = dp(260)
+            background = GradientDrawable().apply {
+                setColor(
+                    if (isUser) Color.parseColor("#3300E5FF")
+                    else Color.parseColor("#CC14243D")
+                )
+                cornerRadius = dp(16).toFloat()
+                setStroke(
+                    dp(1),
+                    if (isUser) Color.parseColor("#8800E5FF")
+                    else Color.parseColor("#33A8B9D1"),
+                )
+            }
+        }
+        row.addView(bubble)
+        messagesContainer?.addView(row)
+        scrollToBottom()
+        return bubble
+    }
+
+    private fun scrollToBottom() {
+        messagesScroll?.post {
+            messagesScroll?.fullScroll(View.FOCUS_DOWN)
+        }
+    }
+
+    private fun launchMainAppAwake() {
+        val launch = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_ASSIST
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra("extra_onyx_start_awake", true)
+        }
+        runCatching { startActivity(launch) }
+    }
+
+    private fun removeViewSafely(view: View?) {
+        if (view != null && view.isAttachedToWindow) {
+            runCatching { windowManager.removeView(view) }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Onyx Floating Orb",
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
+                description = "Keeps the draggable Onyx 3D orb floating over other apps."
+                setShowBadge(false)
+            }
+            nm?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openPending = PendingIntent.getActivity(
+            this,
+            101,
+            Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_ASSIST
+                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopPending = PendingIntent.getService(
+            this,
+            102,
+            Intent(this, OnyxFloatingOverlayService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Onyx Floating 3D Orb")
+            .setContentText("Tap orb on screen to chat over any app.")
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .addAction(0, "Stop", stopPending)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "OnyxOverlaySvc"
+        private const val CHANNEL_ID = "onyx_floating_orb_channel"
+        private const val NOTIFICATION_ID = 4201
+
+        const val ACTION_START = "com.example.action.OVERLAY_START"
+        const val ACTION_STOP = "com.example.action.OVERLAY_STOP"
+        const val ACTION_EXPAND = "com.example.action.OVERLAY_EXPAND"
+
+        private val _isRunning = MutableStateFlow(false)
+        val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+    }
+}
+
+/**
+ * Lightweight animated 3D-styled obsidian sphere orb with orbital rings for system overlay.
+ */
+private class Onyx3DOrbView(
+    context: Context,
+    private val accentColor: Int,
+) : View(context) {
+
+    private var angleDeg = 0f
+    private var awake = false
+    private var animator: ValueAnimator? = null
+
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val arcRect = RectF()
+
+    fun setAwakeVisual(isAwake: Boolean) {
+        awake = isAwake
+        alpha = if (isAwake) 0.88f else 0.58f
+        invalidate()
+    }
+
+    init {
+        alpha = 0.58f
+    }
+
+    fun startAnimation() {
+        if (animator?.isRunning == true) return
+        animator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 3_600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                angleDeg = it.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    fun stopAnimation() {
+        animator?.cancel()
+        animator = null
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        val r = min(cx, cy) * 0.90f
+        if (r <= 0f) return
+
+        val activeGlow = if (awake) Color.parseColor("#18E6A4") else accentColor
+
+        // Translucent 3D obsidian sphere body
+        fillPaint.shader = RadialGradient(
+            cx - r * 0.25f,
+            cy - r * 0.28f,
+            r * 1.1f,
+            intArrayOf(
+                Color.parseColor("#88213C66"),
+                Color.parseColor("#660B162B"),
+                Color.parseColor("#44040914"),
+            ),
+            floatArrayOf(0f, 0.55f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawCircle(cx, cy, r * 0.82f, fillPaint)
+        fillPaint.shader = null
+
+        // Subtle translucent outer border glow
+        ringPaint.color = activeGlow
+        ringPaint.alpha = if (awake) 205 else 135
+        ringPaint.strokeWidth = r * 0.08f
+        canvas.drawCircle(cx, cy, r * 0.86f, ringPaint)
+
+        // Orbiting 3D arc
+        val orbitR = r * 0.64f
+        arcRect.set(cx - orbitR, cy - orbitR, cx + orbitR, cy + orbitR)
+        ringPaint.strokeWidth = r * 0.07f
+        ringPaint.alpha = if (awake) 225 else 160
+        canvas.drawArc(arcRect, angleDeg, 115f, false, ringPaint)
+        canvas.drawArc(arcRect, angleDeg + 180f, 90f, false, ringPaint)
+
+        // Inner glowing core dot
+        fillPaint.color = activeGlow
+        fillPaint.alpha = if (awake) 230 else 165
+        canvas.drawCircle(cx, cy, r * 0.2f, fillPaint)
+    }
+}
