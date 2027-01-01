@@ -54,4 +54,37 @@ object SystemOverlayHelper {
         }
         runCatching { context.stopService(intent) }
     }
+
+    /**
+     * Checks whether Onyx is exempted from Doze/battery killing so the floating orb
+     * and Accessibility screen watcher keep running reliably in the background.
+     */
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+            ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Opens the system Battery Optimization list (zero restricted permission needed, Play-compliant).
+     */
+    fun openBatteryOptimizationSettings(context: Context): Boolean {
+        val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(listIntent) }.isSuccess) {
+            return true
+        }
+        val appDetails = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(appDetails) }.isSuccess
+    }
 }

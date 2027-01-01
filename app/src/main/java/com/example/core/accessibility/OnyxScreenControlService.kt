@@ -55,6 +55,16 @@ data class FormFillResult(
     val message: String,
 )
 
+data class OnyxProactiveHint(
+    val id: String,
+    val message: String,
+    val actionLabel: String?,
+    val command: String?,
+    val packageName: String,
+    val isSafetyNotice: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
 /**
  * Real Android AccessibilityService powering Jarvis / Sky-style live screen control:
  * - Reads visible non-password UI nodes across ANY app
@@ -70,11 +80,19 @@ class OnyxScreenControlService : AccessibilityService() {
     private var overlayView: OnyxVisualInkOverlayView? = null
     private var overlayAttached = false
     private var lastScanTimeMs = 0L
+    private var lastProactiveCheckMs = 0L
+    private var lastProactiveHintId = ""
 
     private val refreshOverlayRunnable = Runnable {
         if (_isNumbersOverlayVisible.value) {
             scanCurrentScreen(force = true)
             overlayView?.setNodes(_lastSnapshot.value)
+        }
+    }
+
+    private val proactiveScanRunnable = Runnable {
+        if (_isProactiveAssistEnabled.value) {
+            evaluateProactiveHint()
         }
     }
 
@@ -85,22 +103,145 @@ class OnyxScreenControlService : AccessibilityService() {
         _isConnected.value = true
         ensureOverlayAttached()
         scanCurrentScreen(force = true)
+        if (_isProactiveAssistEnabled.value) {
+            evaluateProactiveHint()
+        }
         Log.i(TAG, "OnyxScreenControlService connected")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
+        val pkgChanged = pkg.isNotBlank() && pkg != packageName && pkg != _currentPackage.value
         if (pkg.isNotBlank() && pkg != packageName) {
             _currentPackage.value = pkg
         }
-        if (_isNumbersOverlayVisible.value) {
-            val now = System.currentTimeMillis()
-            if (now - lastScanTimeMs >= 260L) {
-                mainHandler.removeCallbacks(refreshOverlayRunnable)
-                mainHandler.postDelayed(refreshOverlayRunnable, 140L)
-            }
+        val now = System.currentTimeMillis()
+        if (_isNumbersOverlayVisible.value && now - lastScanTimeMs >= 260L) {
+            mainHandler.removeCallbacks(refreshOverlayRunnable)
+            mainHandler.postDelayed(refreshOverlayRunnable, 140L)
         }
+        // Proactive Jarvis screen watching (debounced, strictly local, never touches passwords)
+        val shouldWatch = _isProactiveAssistEnabled.value &&
+            pkg != packageName &&
+            (pkgChanged ||
+                (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && now - lastProactiveCheckMs >= 1_200L) ||
+                (now - lastProactiveCheckMs >= 3_800L))
+        if (shouldWatch) {
+            lastProactiveCheckMs = now
+            mainHandler.removeCallbacks(proactiveScanRunnable)
+            mainHandler.postDelayed(proactiveScanRunnable, 420L)
+        }
+    }
+
+    private fun evaluateProactiveHint() {
+        val pkg = _currentPackage.value.lowercase()
+        if (pkg.isBlank() || pkg == packageName.lowercase() || pkg.contains("launcher") || pkg.contains("systemui")) {
+            _proactiveHint.value = null
+            lastProactiveHintId = ""
+            return
+        }
+
+        // Strict privacy shield: never watch banking/payment/wallet apps proactively
+        val sensitiveAppTokens = listOf("paytm", "phonepe", "gpay", "paisa", "bhim", "bank", "hdfc", "icici", "sbi", "axis", "kotak", "cred", "authenticator")
+        if (sensitiveAppTokens.any { it in pkg }) {
+            emitProactiveHint(
+                id = "shield_$pkg",
+                message = "Privacy shield ON — Onyx paused screen watching on this finance app.",
+                actionLabel = null,
+                command = null,
+                packageName = pkg,
+                isSafetyNotice = true,
+            )
+            return
+        }
+
+        val nodes = scanCurrentScreen(force = false)
+        if (nodes.isEmpty()) return
+
+        // 1. Official Aadhaar / Govt portal safety reminder (never reads Aadhaar/OTP/CAPTCHA)
+        val joinedLabels = nodes.joinToString(" ") { it.label.lowercase() }
+        if ("myaadhaar" in joinedLabels || "uidai" in joinedLabels || "download aadhaar" in joinedLabels) {
+            emitProactiveHint(
+                id = "aadhaar_$pkg",
+                message = "Official myAadhaar page detected. Enter Aadhaar, OTP & CAPTCHA manually.",
+                actionLabel = null,
+                command = null,
+                packageName = pkg,
+                isSafetyNotice = true,
+            )
+            return
+        }
+
+        // 2. YouTube ad skip helper
+        if ("youtube" in pkg && nodes.any { it.isClickable && ("skip ad" in it.label.lowercase() || it.label.equals("Skip", ignoreCase = true)) }) {
+            emitProactiveHint(
+                id = "yt_skip_$pkg",
+                message = "YouTube Skip button visible — tap to skip ad hands-free.",
+                actionLabel = "Skip Ad",
+                command = "skip ad",
+                packageName = pkg,
+            )
+            return
+        }
+
+        // 3. Safe Form Helper (2+ non-sensitive editable boxes)
+        val safeEditableCount = nodes.count { it.isEditable && !it.isSensitive }
+        if (safeEditableCount >= 2) {
+            emitProactiveHint(
+                id = "form_${pkg}_$safeEditableCount",
+                message = "Form detected ($safeEditableCount safe fields) — ready for voice autofill.",
+                actionLabel = "Fill Form",
+                command = "fill form",
+                packageName = pkg,
+            )
+            return
+        }
+
+        // 4. Browser page helper
+        if ("chrome" in pkg || "browser" in pkg || "firefox" in pkg || "edge" in pkg) {
+            emitProactiveHint(
+                id = "browser_$pkg",
+                message = "Web page open — I can read it aloud or add tap numbers.",
+                actionLabel = "Read Page",
+                command = "read screen",
+                packageName = pkg,
+            )
+            return
+        }
+
+        // 5. Generic app screen control hint
+        val clickableCount = nodes.count { it.isClickable }
+        if (clickableCount >= 4) {
+            val niceApp = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            emitProactiveHint(
+                id = "app_$pkg",
+                message = "$niceApp ready ($clickableCount buttons) — show numbers to control by voice.",
+                actionLabel = "Show #",
+                command = "show numbers",
+                packageName = pkg,
+            )
+        }
+    }
+
+    private fun emitProactiveHint(
+        id: String,
+        message: String,
+        actionLabel: String?,
+        command: String?,
+        packageName: String,
+        isSafetyNotice: Boolean = false,
+    ) {
+        if (id == lastProactiveHintId && _proactiveHint.value != null) return
+        lastProactiveHintId = id
+        _proactiveHint.value = OnyxProactiveHint(
+            id = id,
+            message = message,
+            actionLabel = actionLabel,
+            command = command,
+            packageName = packageName,
+            isSafetyNotice = isSafetyNotice,
+        )
     }
 
     override fun onInterrupt() {
@@ -797,6 +938,21 @@ class OnyxScreenControlService : AccessibilityService() {
 
         private val _currentPackage = MutableStateFlow("")
         val currentPackage: StateFlow<String> = _currentPackage.asStateFlow()
+
+        private val _isProactiveAssistEnabled = MutableStateFlow(true)
+        val isProactiveAssistEnabled: StateFlow<Boolean> = _isProactiveAssistEnabled.asStateFlow()
+
+        private val _proactiveHint = MutableStateFlow<OnyxProactiveHint?>(null)
+        val proactiveHint: StateFlow<OnyxProactiveHint?> = _proactiveHint.asStateFlow()
+
+        fun setProactiveAssistEnabled(enabled: Boolean) {
+            _isProactiveAssistEnabled.value = enabled
+            if (!enabled) _proactiveHint.value = null
+        }
+
+        fun dismissProactiveHint() {
+            _proactiveHint.value = null
+        }
     }
 }
 

@@ -243,11 +243,11 @@ object OnyxIntentEngine {
         val settingsRoutes = listOf(
             listOf("wifi", "wi-fi", "internet", "network") to (Settings.ACTION_WIFI_SETTINGS to "Wi-Fi Settings"),
             listOf("bluetooth", "bt") to (Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth Settings"),
-            listOf("display", "brightness", "roshni", "screen") to (Settings.ACTION_DISPLAY_SETTINGS to "Display Settings"),
+            listOf("display settings", "brightness", "roshni", "screen timeout", "display") to (Settings.ACTION_DISPLAY_SETTINGS to "Display Settings"),
             listOf("nfc", "tap to pay") to (Settings.ACTION_NFC_SETTINGS to "NFC Settings"),
             listOf("location", "gps") to (Settings.ACTION_LOCATION_SOURCE_SETTINGS to "Location Settings"),
             listOf("accessibility") to (Settings.ACTION_ACCESSIBILITY_SETTINGS to "Accessibility Settings"),
-            listOf("apps", "applications") to (Settings.ACTION_APPLICATION_SETTINGS to "Apps Settings"),
+            listOf("app settings", "open apps", "applications", "manage apps") to (Settings.ACTION_APPLICATION_SETTINGS to "Apps Settings"),
             listOf("settings", "setings", "sethings", "open settings") to (Settings.ACTION_SETTINGS to "Settings"),
         )
         for ((keywords, route) in settingsRoutes) {
@@ -305,35 +305,52 @@ object OnyxIntentEngine {
             )
         }
 
-        // 9. Safe Outbound Actions (HITL confirmation gated)
-        if (listOf("sms", "message", "whatsapp", "send", "bhej").any { it in lower }) {
-            val target = match?.element?.label ?: "Contacts"
+        // 9. Safe Outbound Actions (HITL confirmation gated — never silent auto-call or auto-SMS)
+        if (Regex("\\b(sms|text message|whatsapp|bhej|bhejo|message)\\b").containsMatchIn(lower) ||
+            (lower.startsWith("send ") && !lower.contains("feedback"))
+        ) {
+            val numberMatch = Regex("(\\+?\\d[\\d\\- ]{5,18}\\d)").find(audit.sanitizedText)
+            val recipient = numberMatch?.value?.filter { it in '0'..'9' || it == '+' }.orEmpty()
+            val strippedBody = audit.sanitizedText
+                .replace(Regex("(?i)^(send\\s+)?(an?\\s+)?(sms|text|message|whatsapp)\\s*(to\\s+)?"), "")
+                .replace(numberMatch?.value.orEmpty(), "")
+                .replace(Regex("(?i)^(saying|that|msg|bhej|bhejo)\\s+"), "")
+                .replace(Regex("(?i)\\s+(bhej|bhejo|send karo|karo)$"), "")
+                .trim(' ', ',', ':', '-', '"', '\'')
+            val draftBody = strippedBody.ifBlank { "" }
+            val targetLabel = if (recipient.isNotBlank()) recipient else (match?.element?.label ?: "Messaging")
             val tx = match?.element?.normX ?: 300
             val ty = match?.element?.normY ?: 210
-            trace += OnyxReasoningStep("Gate", "Outbound action paused for human approval", 1)
+            trace += OnyxReasoningStep("Gate", "Outbound SMS paused for human approval", 1)
             return OnyxDecision(
                 intentTag = "CONFIRM_OUTBOUND",
-                speechText = "Draft staged for $target (${match?.score ?: 0}% cross-script match). Onyx never auto-sends outbound messages—approve to open your composer.",
+                speechText = buildString {
+                    append("SMS draft ready for $targetLabel")
+                    if (draftBody.isNotBlank()) append(": \"$draftBody\"")
+                    append(". Onyx never sends SMS silently — tap Approve to open your SMS app.")
+                },
                 dslLines = listOf(
-                    "SAY Drafting reply for $target",
+                    "SAY Drafting SMS for $targetLabel",
                     "SHOW_NUMBERS 1..10",
-                    "DRAW $tx,$ty $target",
-                    "TAP_TEXT $target",
+                    "DRAW $tx,$ty $targetLabel",
                     "CONFIRM_SEND Open SMS composer",
                     "DONE",
                 ),
-                systemAction = OnyxSystemAction.ComposeSms("Hey, checking in from Onyx!"),
+                systemAction = OnyxSystemAction.ComposeSms(body = draftBody, recipient = recipient),
                 safetyReport = audit,
                 reasoningTrace = trace,
             )
         }
 
-        if (listOf("call", "dial", "phone", "kol").any { it in lower }) {
-            val digits = Regex("[+\\d][\\d\\- ]{5,}").find(audit.sanitizedText)?.value.orEmpty()
+        val isCallIntent = Regex("\\b(call|dial|kol|ring)\\b").containsMatchIn(lower) ||
+            Regex("\\b(phone\\s+(?:call|lagao|karo|dial)|call\\s+lagao|call\\s+karo)\\b").containsMatchIn(lower)
+        if (isCallIntent) {
+            val digits = Regex("[+\\d][\\d\\- ]{5,}").find(audit.sanitizedText)?.value
+                ?.filter { it in '0'..'9' || it == '+' || it == '*' || it == '#' }.orEmpty()
             trace += OnyxReasoningStep("Gate", "Dialer launch requires explicit user tap", 1)
             return OnyxDecision(
                 intentTag = "CONFIRM_DIAL",
-                speechText = "Ready to open the dialer${if (digits.isNotBlank()) " with $digits" else ""}. I will never place a call silently without your confirmation.",
+                speechText = "Ready to open the dialer${if (digits.isNotBlank()) " with $digits" else ""}. Onyx never places calls silently without your approval.",
                 dslLines = listOf("SAY Opening dialer for confirmation", "OPEN Dialer", "CONFIRM_SEND Place call", "DONE"),
                 systemAction = OnyxSystemAction.OpenDialer(digits),
                 safetyReport = audit,

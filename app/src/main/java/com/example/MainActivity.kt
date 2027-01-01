@@ -64,7 +64,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.accessibility.AccessibilityHelper
+import com.example.core.assistant.DefaultAssistantHelper
 import com.example.core.model.NavTab
+import com.example.core.overlay.SystemOverlayHelper
 import com.example.core.security.configureAppCheck
 import com.example.ui.JarvisViewModel
 import com.example.ui.components.FloatingOnyxChatOverlay
@@ -231,7 +234,14 @@ private fun OnyxRoot(
     }
 
     val onVoiceClick: () -> Unit = {
-        if (hasMicPermission()) launchSpeech() else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        when {
+            !hasMicPermission() -> permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            uiState.voskModelInstalled || uiState.isAwakeActive -> {
+                if (uiState.isAwakeActive) viewModel.putOnyxToSleep(speakFarewell = false)
+                else viewModel.wakeOnyx(hasMicPermission = true)
+            }
+            else -> launchSpeech()
+        }
     }
 
     val onToggleWakeWord: (Boolean) -> Unit = { enabled ->
@@ -248,19 +258,30 @@ private fun OnyxRoot(
         viewModel.toggleSystemOverlay()
     }
 
+    val continueGuidedPermissions: () -> Unit = {
+        viewModel.refreshOverlayStatus()
+        when {
+            !SystemOverlayHelper.canDrawOverlays(context) -> viewModel.toggleSystemOverlay()
+            !AccessibilityHelper.isEnabled(context) -> {
+                viewModel.openAccessibilitySettings()
+                scope.launch {
+                    snackbarHostState.showSnackbar("Enable Onyx under Accessibility for live Jarvis screen watch.")
+                }
+            }
+            !SystemOverlayHelper.isIgnoringBatteryOptimizations(context) -> {
+                viewModel.openBatteryOptimizationSettings()
+            }
+            !DefaultAssistantHelper.isDefaultAssistant(context) -> viewModel.openDefaultAssistantSettings()
+            else -> scope.launch {
+                snackbarHostState.showSnackbar("All 6 Jarvis permissions & background modes are active!")
+            }
+        }
+    }
+
     val allPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        viewModel.refreshOverlayStatus()
-        if (!uiState.hasOverlayPermission) {
-            viewModel.toggleSystemOverlay()
-        } else if (!uiState.isDefaultAssistant) {
-            viewModel.openDefaultAssistantSettings()
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("All permissions granted!")
-            }
-        }
+        continueGuidedPermissions()
     }
 
     val onGrantAllPermissions: () -> Unit = {
@@ -275,13 +296,10 @@ private fun OnyxRoot(
                 add(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        when {
-            missingRuntime.isNotEmpty() -> allPermLauncher.launch(missingRuntime.toTypedArray())
-            !uiState.hasOverlayPermission -> viewModel.toggleSystemOverlay()
-            !uiState.isDefaultAssistant -> viewModel.openDefaultAssistantSettings()
-            else -> scope.launch {
-                snackbarHostState.showSnackbar("All Onyx permissions are already active!")
-            }
+        if (missingRuntime.isNotEmpty()) {
+            allPermLauncher.launch(missingRuntime.toTypedArray())
+        } else {
+            continueGuidedPermissions()
         }
     }
 
@@ -496,6 +514,8 @@ private fun OnyxRoot(
                                 onRunQuickScreenCommand = viewModel::runQuickScreenCommand,
                                 onSaveFormProfile = viewModel::saveFormProfile,
                                 onClearFormProfile = viewModel::clearFormProfile,
+                                onToggleProactiveWatch = viewModel::setProactiveScreenAssist,
+                                onOpenBatterySettings = viewModel::openBatteryOptimizationSettings,
                             )
                         }
                     }
@@ -521,6 +541,7 @@ private fun OnyxRoot(
                 onWakeOrSleepClick = onWakeOrSleepClick,
                 onMicClick = onVoiceClick,
                 onSendMessage = { text -> viewModel.submitPrompt(text) },
+                showCollapsedOrb = uiState.currentTab != NavTab.COMPANION,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
             )
         }

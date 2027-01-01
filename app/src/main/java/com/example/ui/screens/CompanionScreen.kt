@@ -1,8 +1,15 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,20 +34,25 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.OpenInNew
@@ -51,7 +63,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -62,22 +73,29 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.core.engine.OnyxSystemAction
@@ -92,16 +110,20 @@ import com.example.ui.components.SafetyStatusPill
 import com.example.ui.components.StatusDot
 import com.example.ui.theme.EmeraldPulse
 import com.example.ui.theme.SolarAmber
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
-private val quickPrompts = listOf(
-    "How to speed up 2GB RAM?",
-    "Remember my focus time is 8 PM",
-    "System diagnostics",
+private val jarvisVoicePrompts = listOf(
+    "show numbers",
+    "read screen",
+    "fill form",
+    "play lo-fi on youtube",
+    "aadhaar download",
+    "open digilocker",
+    "system diagnostics",
     "25 * 14 + 50",
-    "100 km to miles",
-    "Set timer 5 minutes",
-    "Battery saving tips",
-    "Open Wi-Fi",
 )
 
 @Composable
@@ -134,15 +156,30 @@ fun CompanionScreen(
         null
     }
 
+    val coreAccent = when {
+        uiState.isAwakeActive -> EmeraldPulse
+        uiState.isStreaming -> SolarAmber
+        else -> persona.accentColor
+    }
+
+    val statusText = when {
+        uiState.isStreaming -> "EXECUTING"
+        uiState.isAwakeActive && uiState.voskModelInstalled -> "AWAKE • VOSK SILENT"
+        uiState.isAwakeActive -> "AWAKE • LISTENING"
+        preferences.wakeWordEnabled && uiState.voskModelInstalled -> "VOSK ARMED"
+        preferences.wakeWordEnabled -> "WAKE ARMED"
+        else -> "STANDBY"
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(scrollState)
             .padding(horizontal = 16.dp),
     ) {
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
-        // Top Onyx Header
+        // 1. Tactical HUD Top Bar
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -151,26 +188,34 @@ fun CompanionScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "ONYX",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 4.sp,
+                    ),
                     color = MaterialTheme.colorScheme.onBackground,
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    StatusDot(color = if (uiState.isStreaming) MaterialTheme.colorScheme.primary else EmeraldPulse)
+                    StatusDot(color = coreAccent)
                     Text(
                         text = buildString {
-                            append(if (uiState.isStreaming) "Reasoning…" else "Online")
-                            if (tel.localTime.isNotBlank()) append(" • ${tel.localTime}")
+                            append(statusText)
+                            if (tel.localTime.isNotBlank()) append("  //  ${tel.localTime}")
                         },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.8.sp,
+                        ),
+                        color = coreAccent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
+
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onToggleTts,
@@ -183,7 +228,7 @@ fun CompanionScreen(
                             Icons.AutoMirrored.Outlined.VolumeOff
                         },
                         contentDescription = stringResource(R.string.cd_toggle_tts),
-                        tint = if (preferences.ttsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (preferences.ttsEnabled) coreAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(
@@ -192,17 +237,17 @@ fun CompanionScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), CircleShape),
+                            .background(coreAccent.copy(alpha = 0.16f))
+                            .border(1.dp, coreAccent.copy(alpha = 0.65f), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Call,
                             contentDescription = stringResource(R.string.cd_live_call),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp),
+                            tint = coreAccent,
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                 }
@@ -221,91 +266,41 @@ fun CompanionScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Live Real Hardware Telemetry Strip
+        // 2. Live System Readiness & Hardware Telemetry Strip
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(horizontal = 2.dp),
         ) {
             item {
-                val awake = uiState.isAwakeActive
-                val chipColor = when {
-                    awake -> EmeraldPulse
-                    preferences.wakeWordEnabled -> SolarAmber
-                    else -> MaterialTheme.colorScheme.primary
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = chipColor.copy(alpha = if (awake) 0.24f else 0.14f),
-                    modifier = Modifier
-                        .border(1.dp, chipColor.copy(alpha = 0.7f), CircleShape)
-                        .clickable(onClick = onWakeOrSleepClick)
-                        .testTag("telemetry_wake_chip"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (awake) Icons.Filled.NightsStay else Icons.Filled.WbSunny,
-                            contentDescription = stringResource(if (awake) R.string.cd_sleep_onyx else R.string.cd_wake_onyx),
-                            tint = chipColor,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = when {
-                                awake -> "Awake • Tap Sleep"
-                                preferences.wakeWordEnabled -> "Wake Listening"
-                                else -> "Wake Onyx"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = chipColor,
-                        )
-                    }
-                }
+                SystemGaugePill(
+                    icon = Icons.Filled.TouchApp,
+                    label = if (uiState.isAccessibilityEnabled) "Screen ON" else "Screen OFF",
+                    accent = if (uiState.isAccessibilityEnabled) EmeraldPulse else SolarAmber,
+                    onClick = onOpenSettings,
+                )
             }
             item {
-                val running = uiState.isSystemOverlayRunning
-                val floatColor = if (running) EmeraldPulse else MaterialTheme.colorScheme.tertiary
-                Surface(
-                    shape = CircleShape,
-                    color = floatColor.copy(alpha = if (running) 0.24f else 0.14f),
-                    modifier = Modifier
-                        .border(1.dp, floatColor.copy(alpha = 0.7f), CircleShape)
-                        .clickable(onClick = onToggleSystemOverlay)
-                        .testTag("telemetry_float_overlay_chip"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.OpenInNew,
-                            contentDescription = null,
-                            tint = floatColor,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = if (running) "Orb ON (All Apps)" else "Float Over Apps",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = floatColor,
-                        )
-                    }
-                }
+                SystemGaugePill(
+                    icon = Icons.Filled.GraphicEq,
+                    label = if (uiState.voskModelInstalled) "Vosk Silent" else "Vosk Off",
+                    accent = if (uiState.voskModelInstalled) EmeraldPulse else SolarAmber,
+                    onClick = onOpenSettings,
+                )
+            }
+            item {
+                SystemGaugePill(
+                    icon = Icons.Outlined.OpenInNew,
+                    label = if (uiState.isSystemOverlayRunning) "Orb LIVE" else "Float Orb",
+                    accent = if (uiState.isSystemOverlayRunning) EmeraldPulse else MaterialTheme.colorScheme.primary,
+                    onClick = onToggleSystemOverlay,
+                    testTag = "telemetry_float_overlay_chip",
+                )
             }
             item {
                 TelemetryPill(
                     icon = Icons.Filled.BatteryChargingFull,
                     label = if (tel.batteryPercent >= 0) "${tel.batteryPercent}%" else "—",
                     accent = if (tel.isCharging) EmeraldPulse else MaterialTheme.colorScheme.primary,
-                )
-            }
-            item {
-                TelemetryPill(
-                    icon = Icons.Outlined.Storage,
-                    label = "${"%.1f".format(tel.storageFreeGb)} GB",
-                    accent = MaterialTheme.colorScheme.tertiary,
                 )
             }
             item {
@@ -317,64 +312,45 @@ fun CompanionScreen(
             }
             item {
                 TelemetryPill(
+                    icon = Icons.Outlined.Storage,
+                    label = "${"%.1f".format(tel.storageFreeGb)}G",
+                    accent = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+            item {
+                TelemetryPill(
                     icon = Icons.Outlined.Wifi,
                     label = tel.networkType,
                     accent = if (tel.networkType == "Offline") SolarAmber else EmeraldPulse,
                 )
             }
-            item {
-                Surface(
-                    shape = CircleShape,
-                    color = if (tel.isTorchOn) SolarAmber.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .border(
-                            1.dp,
-                            if (tel.isTorchOn) SolarAmber else MaterialTheme.colorScheme.outlineVariant,
-                            CircleShape,
-                        )
-                        .clickable(onClick = onToggleTorch)
-                        .testTag("telemetry_torch_chip"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (tel.isTorchOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
-                            contentDescription = stringResource(R.string.cd_toggle_torch),
-                            tint = if (tel.isTorchOn) SolarAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = if (tel.isTorchOn) "Torch ON" else "Torch",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (tel.isTorchOn) SolarAmber else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        OfflineAiBanner(
-            cloudAiMode = preferences.cloudAiMode,
-            hasCustomKey = uiState.hasCustomApiKey,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
 
-        // Onyx 3D Core Hero Stage
+        // 3. Arc-Reactor 3D Command Core Stage (Tap center to Wake/Sleep hands-free)
         Card(
             shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLowest),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, persona.accentColor.copy(alpha = 0.38f), RoundedCornerShape(28.dp)),
+                .border(
+                    width = 1.2.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            coreAccent.copy(alpha = 0.65f),
+                            coreAccent.copy(alpha = 0.18f),
+                        )
+                    ),
+                    shape = RoundedCornerShape(28.dp),
+                ),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp),
+                    .height(238.dp)
+                    .clickable(onClick = onWakeOrSleepClick)
+                    .testTag("telemetry_wake_chip"),
             ) {
                 AsyncImage(
                     model = R.drawable.img_jarvis_backdrop_1798772484502,
@@ -384,155 +360,224 @@ fun CompanionScreen(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(0.66f),
+                        .alpha(0.36f),
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Brush.verticalGradient(
-                                listOf(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    coreAccent.copy(alpha = if (uiState.isAwakeActive) 0.22f else 0.10f),
                                     Color.Transparent,
-                                    MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f),
-                                )
+                                    MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f),
+                                ),
                             )
                         ),
                 )
 
+                // Rotating HUD compass ring behind the 3D Core
+                ArcHudReticle(
+                    accent = coreAccent,
+                    isActive = uiState.isAwakeActive || uiState.isStreaming,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                // Top HUD badges (Core switcher & live intent tag)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                        modifier = Modifier
+                            .border(1.dp, coreAccent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .clickable { onStepCompanion(1) }
+                            .testTag("next_companion_button"),
                     ) {
                         Text(
-                            text = persona.badgeTitle,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = persona.accentColor,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            text = "${persona.displayName.uppercase()} ↻",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 0.8.sp,
+                            ),
+                            color = coreAccent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
+
                     Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                        modifier = Modifier.border(
+                            1.dp,
+                            MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(8.dp),
+                        ),
                     ) {
                         Text(
-                            text = uiState.lastIntentTag,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = uiState.lastIntentTag.take(20),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                            ),
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         )
                     }
                 }
 
-                Row(
+                // Centered 3D Core Avatar
+                Companion3DAvatar(
+                    persona = persona,
+                    animationState = when {
+                        uiState.isStreaming -> CompanionAnimationState.THINK
+                        uiState.isAwakeActive -> CompanionAnimationState.LISTEN
+                        else -> uiState.animationState
+                    },
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 18.dp, bottom = 50.dp, start = 4.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    IconButton(
-                        onClick = { onStepCompanion(-1) },
-                        modifier = Modifier.testTag("prev_companion_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.cd_prev_companion),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
+                        .align(Alignment.Center)
+                        .size(148.dp)
+                        .padding(bottom = 8.dp),
+                )
 
-                    Companion3DAvatar(
-                        persona = persona,
-                        animationState = uiState.animationState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(160.dp),
-                    )
-
-                    IconButton(
-                        onClick = { onStepCompanion(1) },
-                        modifier = Modifier.testTag("next_companion_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = stringResource(R.string.cd_next_companion),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-
+                // Bottom HUD prompt / live partial transcript
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp, start = 16.dp, end = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = persona.displayName,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = persona.materialNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
+                        text = when {
+                            uiState.livePartialTranscript.isNotBlank() ->
+                                "» \"${uiState.livePartialTranscript}\""
+                            uiState.isAwakeActive ->
+                                "LISTENING • TAP CORE OR SAY \"SLEEP\""
+                            else ->
+                                "TAP CORE TO WAKE • \"${preferences.wakePhrase.uppercase()}\""
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.8.sp,
+                        ),
+                        color = if (uiState.isAwakeActive) EmeraldPulse else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        CompanionPersona.entries.forEach { item ->
-                            val selected = item == persona
-                            Box(
-                                modifier = Modifier
-                                    .size(width = if (selected) 20.dp else 7.dp, height = 7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (selected) item.accentColor else MaterialTheme.colorScheme.outline)
-                                    .clickable { onSelectCompanion(item) },
-                            )
-                        }
-                    }
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Core state chips
-        LazyRow(
+        // Compact Provider Indicator
+        OfflineAiBanner(
+            cloudAiMode = preferences.cloudAiMode,
+            hasCustomKey = uiState.hasCustomApiKey,
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 4. Jarvis Tactical Command Matrix (2x4 Real Instant Actions)
+        Text(
+            text = "COMMAND DECK",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = FontFamily.Monospace,
+                letterSpacing = 1.6.sp,
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 2.dp),
         ) {
-            items(CompanionAnimationState.entries) { state ->
-                FilterChip(
-                    selected = uiState.animationState == state,
-                    onClick = { onSelectAnimationState(state) },
-                    label = { Text(state.label, style = MaterialTheme.typography.labelLarge) },
-                    modifier = Modifier.testTag("state_chip_${state.name.lowercase()}"),
-                )
-            }
+            TacticalTile(
+                icon = Icons.Filled.Tag,
+                label = if (uiState.isScreenNumbersVisible) "Hide #" else "Badges",
+                accent = if (uiState.isScreenNumbersVisible) EmeraldPulse else persona.accentColor,
+                active = uiState.isScreenNumbersVisible,
+                onClick = {
+                    onSubmitPrompt(if (uiState.isScreenNumbersVisible) "hide numbers" else "show numbers")
+                },
+                modifier = Modifier.weight(1f).testTag("hud_tile_badges"),
+            )
+            TacticalTile(
+                icon = Icons.Filled.ArrowDownward,
+                label = "Scroll ↓",
+                accent = persona.accentColor,
+                onClick = { onSubmitPrompt("scroll down") },
+                modifier = Modifier.weight(1f).testTag("hud_tile_scroll"),
+            )
+            TacticalTile(
+                icon = Icons.Filled.Visibility,
+                label = "Read",
+                accent = persona.accentColor,
+                onClick = { onSubmitPrompt("read screen") },
+                modifier = Modifier.weight(1f).testTag("hud_tile_read"),
+            )
+            TacticalTile(
+                icon = Icons.Filled.Description,
+                label = "Form",
+                accent = EmeraldPulse,
+                onClick = { onSubmitPrompt("fill form") },
+                modifier = Modifier.weight(1f).testTag("hud_tile_form"),
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TacticalTile(
+                icon = Icons.Filled.PlayArrow,
+                label = "YouTube",
+                accent = Color(0xFFFF5C72),
+                onClick = { onSubmitPrompt("open youtube") },
+                modifier = Modifier.weight(1f).testTag("hud_tile_youtube"),
+            )
+            TacticalTile(
+                icon = Icons.Filled.Public,
+                label = "Browser",
+                accent = persona.accentColor,
+                onClick = { onSubmitPrompt("open browser") },
+                modifier = Modifier.weight(1f).testTag("hud_tile_browser"),
+            )
+            TacticalTile(
+                icon = Icons.Filled.Badge,
+                label = "Aadhaar",
+                accent = SolarAmber,
+                onClick = { onSubmitPrompt("aadhaar download") },
+                modifier = Modifier.weight(1f).testTag("hud_tile_aadhaar"),
+            )
+            TacticalTile(
+                icon = if (tel.isTorchOn) Icons.Filled.FlashlightOn else Icons.Filled.FlashlightOff,
+                label = if (tel.isTorchOn) "Torch ON" else "Torch",
+                accent = if (tel.isTorchOn) SolarAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                active = tel.isTorchOn,
+                onClick = onToggleTorch,
+                modifier = Modifier.weight(1f).testTag("telemetry_torch_chip"),
+            )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
-        // Onyx Neural Response & Reasoning Trace Card
+        // 5. Tactical Output Console (Command Readout — NOT a chat bubble thread)
         Card(
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp)),
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp)),
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -545,12 +590,15 @@ fun CompanionScreen(
                         Icon(
                             imageVector = Icons.Outlined.AutoAwesome,
                             contentDescription = null,
-                            tint = persona.accentColor,
-                            modifier = Modifier.size(18.dp),
+                            tint = coreAccent,
+                            modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = if (uiState.lastUserPrompt.isBlank()) "Onyx Neural Console" else "Active Response",
-                            style = MaterialTheme.typography.titleSmall,
+                            text = if (uiState.lastUserPrompt.isBlank()) "SYSTEM READOUT" else "LAST EXECUTION",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace,
+                                letterSpacing = 1.sp,
+                            ),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
@@ -562,8 +610,9 @@ fun CompanionScreen(
                     LinearProgressIndicator(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .height(3.dp)
                             .clip(CircleShape),
-                        color = persona.accentColor,
+                        color = coreAccent,
                     )
                 }
 
@@ -572,14 +621,16 @@ fun CompanionScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(uiState.reasoningTrace) { step ->
                             Surface(
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(6.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                             ) {
                                 Text(
-                                    text = "${step.stage} • ${step.latencyMs}ms",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = persona.accentColor,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    text = "${step.stage}:${step.latencyMs}ms",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                    ),
+                                    color = coreAccent,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                 )
                             }
                         }
@@ -589,22 +640,22 @@ fun CompanionScreen(
                 if (uiState.lastUserPrompt.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "You: ${uiState.lastUserPrompt}",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "> ${uiState.lastUserPrompt}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = uiState.streamingSpeech.ifBlank { persona.greeting },
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
 
-                // Human approval gate for outbound/dialer actions
+                // Human approval gate ONLY for outbound call/SMS actions
                 AnimatedVisibility(
                     visible = uiState.pendingConfirmToken != null && !uiState.confirmApproved,
                     enter = fadeIn(),
@@ -648,7 +699,6 @@ fun CompanionScreen(
                     }
                 }
 
-                // Real Android Action Execution Button
                 uiState.pendingSystemAction?.let { action ->
                     val unlocked = !action.requiresConfirm || uiState.confirmApproved
                     Spacer(modifier = Modifier.height(10.dp))
@@ -656,7 +706,7 @@ fun CompanionScreen(
                         onClick = { onExecuteAction(action) },
                         enabled = unlocked,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = persona.accentColor,
+                            containerColor = coreAccent,
                             contentColor = Color(0xFF040914),
                         ),
                         modifier = Modifier
@@ -670,65 +720,54 @@ fun CompanionScreen(
                 }
 
                 if (uiState.parsedSteps.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(uiState.parsedSteps) { step ->
-                            DslTokenChip(
-                                type = step.type,
-                                isActive = step.index - 1 == uiState.activeStepIndex,
-                            )
-                        }
-                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "${uiState.parsedSteps.size} Line-DSL steps planned",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            items(uiState.parsedSteps.take(4)) { step ->
+                                DslTokenChip(
+                                    type = step.type,
+                                    isActive = step.index - 1 == uiState.activeStepIndex,
+                                )
+                            }
+                        }
                         TextButton(
                             onClick = onOpenAutomate,
                             modifier = Modifier.testTag("open_automate_preview_button"),
                         ) {
-                            Text("Visual Ink")
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Ink")
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Icon(Icons.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
             }
         }
 
-        // Compact Multi-turn Thread
-        if (uiState.chatMessages.size > 2) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-                text = "Recent Session Thread",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            uiState.chatMessages.takeLast(4).dropLast(2).forEach { msg ->
-                Row(
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 6. Voice Script Shortcuts
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(jarvisVoicePrompts) { prompt ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 3.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(
-                            if (msg.isUser) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                            else MaterialTheme.colorScheme.surfaceContainerLow
-                        )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                        .clickable { onSubmitPrompt(prompt) },
                 ) {
                     Text(
-                        text = (if (msg.isUser) "You: " else "${msg.companionName}: ") + msg.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        text = "\"$prompt\"",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        maxLines = 1,
                     )
                 }
             }
@@ -736,36 +775,7 @@ fun CompanionScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Quick Command Deck
-        Text(
-            text = "Instant Commands",
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(quickPrompts) { prompt ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-                        .clickable { onSubmitPrompt(prompt) },
-                ) {
-                    Text(
-                        text = prompt,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Voice & Text Composer
+        // 7. Sleek Voice-First Command Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -776,13 +786,13 @@ fun CompanionScreen(
             OutlinedTextField(
                 value = uiState.promptInput,
                 onValueChange = onPromptInputChange,
-                placeholder = { Text(stringResource(R.string.voice_hint)) },
+                placeholder = { Text("Issue voice or text command…", maxLines = 1) },
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    focusedBorderColor = persona.accentColor,
+                    focusedBorderColor = coreAccent,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outline,
                 ),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
@@ -796,7 +806,7 @@ fun CompanionScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = stringResource(R.string.cd_send_button),
-                            tint = if (uiState.promptInput.isNotBlank()) persona.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (uiState.promptInput.isNotBlank()) coreAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 },
@@ -807,21 +817,181 @@ fun CompanionScreen(
 
             Surface(
                 shape = CircleShape,
-                color = if (uiState.isListeningVoice) MaterialTheme.colorScheme.secondary else persona.accentColor,
+                color = if (uiState.isAwakeActive) EmeraldPulse else coreAccent,
                 modifier = Modifier
                     .size(54.dp)
+                    .border(
+                        width = 2.dp,
+                        color = (if (uiState.isAwakeActive) EmeraldPulse else coreAccent).copy(alpha = 0.45f),
+                        shape = CircleShape,
+                    )
                     .clickable(onClick = onVoiceButtonClick)
                     .testTag("mic_command_button"),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Filled.Mic,
+                        imageVector = if (uiState.isAwakeActive) Icons.Filled.MicOff else Icons.Filled.Mic,
                         contentDescription = stringResource(R.string.cd_mic_button),
-                        tint = Color(0xFF050B14),
+                        tint = Color(0xFF040914),
                         modifier = Modifier.size(24.dp),
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ArcHudReticle(
+    accent: Color,
+    isActive: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val infinite = rememberInfiniteTransition(label = "hud_reticle")
+    val spin by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isActive) 9_000 else 22_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "reticle_spin",
+    )
+
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f - 6.dp.toPx()
+        val r = min(size.width, size.height) * 0.36f
+        if (r <= 0f) return@Canvas
+
+        // Faint concentric range ring
+        drawCircle(
+            color = accent.copy(alpha = if (isActive) 0.24f else 0.12f),
+            radius = r * 1.18f,
+            center = Offset(cx, cy),
+            style = Stroke(width = 1.dp.toPx()),
+        )
+
+        // Rotating segmented telemetry arcs
+        rotate(degrees = spin, pivot = Offset(cx, cy)) {
+            drawArc(
+                color = accent.copy(alpha = if (isActive) 0.58f else 0.28f),
+                startAngle = 0f,
+                sweepAngle = 72f,
+                useCenter = false,
+                topLeft = Offset(cx - r, cy - r),
+                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = accent.copy(alpha = if (isActive) 0.52f else 0.22f),
+                startAngle = 180f,
+                sweepAngle = 68f,
+                useCenter = false,
+                topLeft = Offset(cx - r, cy - r),
+                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+        }
+
+        // Counter-rotating degree ticks
+        val tickCount = 24
+        val outerTick = r * 1.24f
+        val innerTick = r * 1.18f
+        for (i in 0 until tickCount) {
+            val angleRad = ((i * (360f / tickCount) - spin * 0.5f) * PI / 180.0)
+            val start = Offset(
+                x = cx + (cos(angleRad) * innerTick).toFloat(),
+                y = cy + (sin(angleRad) * innerTick).toFloat(),
+            )
+            val end = Offset(
+                x = cx + (cos(angleRad) * outerTick).toFloat(),
+                y = cy + (sin(angleRad) * outerTick).toFloat(),
+            )
+            drawLine(
+                color = accent.copy(alpha = if (i % 6 == 0) 0.55f else 0.18f),
+                start = start,
+                end = end,
+                strokeWidth = if (i % 6 == 0) 2.dp.toPx() else 1.dp.toPx(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TacticalTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) accent.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier
+            .height(62.dp)
+            .border(
+                width = 1.dp,
+                color = if (active) accent else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = accent,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) accent else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SystemGaugePill(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    onClick: () -> Unit,
+    testTag: String? = null,
+) {
+    Surface(
+        shape = CircleShape,
+        color = accent.copy(alpha = 0.14f),
+        modifier = Modifier
+            .border(1.dp, accent.copy(alpha = 0.55f), CircleShape)
+            .clickable(onClick = onClick)
+            .let { if (testTag != null) it.testTag(testTag) else it },
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = accent,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -838,12 +1008,17 @@ private fun TelemetryPill(
         modifier = Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
-            Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+            Icon(imageVector = icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+            )
         }
     }
 }

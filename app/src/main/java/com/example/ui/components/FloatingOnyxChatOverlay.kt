@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -100,6 +101,7 @@ fun FloatingOnyxChatOverlay(
     onWakeOrSleepClick: () -> Unit,
     onMicClick: () -> Unit,
     onSendMessage: (String) -> Unit,
+    showCollapsedOrb: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     if (isExpanded) {
@@ -213,7 +215,7 @@ fun FloatingOnyxChatOverlay(
                             ) {
                                 StatusDot(color = ringColor)
                                 Text(
-                                    text = if (isAwakeActive) "Onyx 3D • Awake" else "Onyx 3D Chat",
+                                    text = if (isAwakeActive) "ONYX HUD • AWAKE" else "ONYX HUD",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
@@ -289,7 +291,7 @@ fun FloatingOnyxChatOverlay(
                         if (messages.isEmpty() && !isStreaming) {
                             item {
                                 Text(
-                                    text = "I'm ready inside this floating 3D chat box. Type a message, tap Mic, or say \"$wakePhrase\" to keep me active until you say \"sleep\".",
+                                    text = "ONYX HUD ready. Tap a quick action, speak, or say \"$wakePhrase\" for hands-free control.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(vertical = 8.dp),
@@ -310,6 +312,47 @@ fun FloatingOnyxChatOverlay(
                                     isUser = false,
                                     accent = persona.accentColor,
                                 )
+                            }
+                        }
+                    }
+
+                    // Quick Jarvis HUD actions inside expanded overlay
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "#" to "show numbers",
+                            "↓" to "scroll down",
+                            "Read" to "read screen",
+                            "Form" to "fill form",
+                        ).forEach { (label, cmd) ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = persona.accentColor.copy(alpha = 0.14f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .border(1.dp, persona.accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    .clickable { onSendMessage(cmd) }
+                                    .testTag("floating_quick_${label.lowercase()}"),
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = persona.accentColor,
+                                        maxLines = 1,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                         }
                     }
@@ -376,8 +419,8 @@ fun FloatingOnyxChatOverlay(
             }
         }
 
-        // Draggable Floating 3D Orb (30% smaller at 48.dp & translucent glass look)
-        if (!isExpanded) {
+        // Draggable Floating 3D Orb (30% smaller at 48.dp & translucent; hidden on Companion tab so it doesn't crowd the Arc-Reactor Core)
+        if (!isExpanded && showCollapsedOrb) {
             Box(
                 modifier = Modifier
                     .offset { IntOffset(resolvedX.roundToInt(), resolvedY.roundToInt()) }

@@ -28,8 +28,8 @@ sealed class OnyxSystemAction(val label: String, val requiresConfirm: Boolean = 
         OnyxSystemAction("Navigate to $query")
     data class OpenDialer(val number: String) :
         OnyxSystemAction("Open Dialer", requiresConfirm = true)
-    data class ComposeSms(val body: String) :
-        OnyxSystemAction("Draft SMS", requiresConfirm = true)
+    data class ComposeSms(val body: String, val recipient: String = "") :
+        OnyxSystemAction(if (recipient.isNotBlank()) "Draft SMS to $recipient" else "Draft SMS", requiresConfirm = true)
 }
 
 data class ActionExecutionResult(
@@ -174,14 +174,19 @@ object OnyxSystemActionExecutor {
             }
 
             is OnyxSystemAction.ComposeSms -> {
+                val safeDigits = action.recipient.filter { it in '0'..'9' || it == '+' }.take(20)
                 val safeBody = sanitizePayload(action.body, 300)
                 launchIntent(
                     context = context,
-                    intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:")).apply {
-                        putExtra("sms_body", safeBody)
+                    intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:$safeDigits")).apply {
+                        if (safeBody.isNotBlank()) putExtra("sms_body", safeBody)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     },
-                    successMsg = "Opened SMS composer for your approval.",
+                    successMsg = if (safeDigits.isNotBlank()) {
+                        "Opened SMS composer for $safeDigits for your approval."
+                    } else {
+                        "Opened SMS composer for your approval."
+                    },
                     failMsg = "Messaging app unavailable.",
                 )
             }

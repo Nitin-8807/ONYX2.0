@@ -10,10 +10,13 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.accessibility.AccessibilityHelper
 import com.example.core.accessibility.OnyxFormProfile
 import com.example.core.accessibility.OnyxLiveCommandExecutor
+import com.example.core.accessibility.OnyxProactiveHint
 import com.example.core.accessibility.OnyxScreenControlService
 import com.example.core.assistant.DefaultAssistantHelper
+import com.example.core.audio.MicOwner
 import com.example.core.audio.OnyxWakeWordManager
 import com.example.core.audio.VoiceController
+import com.example.core.audio.VoiceMicCoordinator
 import com.example.core.audio.VoskModelLang
 import com.example.core.audio.VoskModelManager
 import com.example.core.overlay.OnyxFloatingOverlayService
@@ -120,6 +123,8 @@ data class JarvisUiState(
     val isScreenNumbersVisible: Boolean = false,
     val liveScreenNodeCount: Int = 0,
     val liveScreenPackage: String = "",
+    val hasBatteryUnrestricted: Boolean = false,
+    val proactiveHint: OnyxProactiveHint? = null,
     val statusSnackbar: String? = null,
 )
 
@@ -215,9 +220,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
+            OnyxScreenControlService.proactiveHint.collect { hint ->
+                _uiState.update { it.copy(proactiveHint = hint) }
+            }
+        }
+        viewModelScope.launch {
+            VoiceMicCoordinator.owner.collect { owner ->
+                if (owner == MicOwner.FLOATING_OVERLAY) {
+                    wakeWordManager.stopLoop()
+                    _uiState.update { it.copy(isWakeListening = false) }
+                }
+            }
+        }
+        viewModelScope.launch {
             preferences.collect { prefs ->
                 voiceController.setSpeechRate(prefs.speechRate)
                 wakeWordManager.setWakePhrase(prefs.wakePhrase)
+                OnyxScreenControlService.setProactiveAssistEnabled(prefs.proactiveScreenAssist)
                 updateBrainStats(prefs.brainRamProfile, learnedMemories.value.size)
             }
         }
@@ -830,6 +849,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             prefsRepo.setWakeWordEnabled(enabled)
             if (enabled) {
+                VoiceMicCoordinator.claim(MicOwner.MAIN_APP)
                 wakeWordManager.startLoop()
                 _uiState.update {
                     it.copy(statusSnackbar = "Wake Word active — say \"${preferences.value.wakePhrase}\"")
@@ -837,6 +857,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 wakeWordManager.stopLoop()
                 wakeWordManager.setAwakeMode(false)
+                VoiceMicCoordinator.release(MicOwner.MAIN_APP)
                 _uiState.update {
                     it.copy(
                         isAwakeActive = false,
@@ -882,12 +903,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (hasMicPermission) {
+            VoiceMicCoordinator.claim(MicOwner.MAIN_APP)
             wakeWordManager.startLoop()
         }
         if (!trailingCommand.isNullOrBlank()) {
             submitPrompt(trailingCommand)
         } else if (preferences.value.ttsEnabled) {
-            voiceController.speak("Onyx awake. I'm listening until you say sleep.")
+            voiceController.speak("Onyx awake. Listening until you say sleep.")
         }
     }
 
@@ -903,6 +925,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!preferences.value.wakeWordEnabled) {
             wakeWordManager.stopLoop()
+            VoiceMicCoordinator.release(MicOwner.MAIN_APP)
         }
         if (speakFarewell && preferences.value.ttsEnabled) {
             voiceController.speak("Going to sleep. Say ${preferences.value.wakePhrase} whenever you need me.")
@@ -919,6 +942,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         refreshDefaultAssistantStatus()
         refreshOverlayStatus()
         if ((preferences.value.wakeWordEnabled || _uiState.value.isAwakeActive) && hasMicPermission) {
+            VoiceMicCoordinator.claim(MicOwner.MAIN_APP)
             wakeWordManager.startLoop()
         }
     }
@@ -943,6 +967,47 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 hasMicPermission = micOk,
                 hasNotificationPermission = notifOk,
                 isAccessibilityEnabled = AccessibilityHelper.isEnabled(appContext),
+                isDefaultAssistant = DefaultAssistantHelper.isDefaultAssistant(appContext),
+                hasBatteryUnrestricted = SystemOverlayHelper.isIgnoringBatteryOptimizations(appContext),
+            )
+        }
+    }
+
+    fun setProactiveScreenAssist(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setProactiveScreenAssist(enabled)
+            OnyxScreenControlService.setProactiveAssistEnabled(enabled)
+            _uiState.update {
+                it.copy(
+                    statusSnackbar = if (enabled) {
+                        "Proactive Jarvis Watch ON (skips passwords & finance apps)."
+                    } else {
+                        "Proactive Jarvis Watch paused."
+                    }
+                )
+            }
+        }
+    }
+
+    fun dismissProactiveHint() {
+        OnyxScreenControlService.dismissProactiveHint()
+    }
+
+    fun runProactiveHint(hint: OnyxProactiveHint) {
+        val cmd = hint.command ?: return
+        OnyxScreenControlService.dismissProactiveHint()
+        submitPrompt(cmd)
+    }
+
+    fun openBatteryOptimizationSettings() {
+        val opened = SystemOverlayHelper.openBatteryOptimizationSettings(appContext)
+        _uiState.update {
+            it.copy(
+                statusSnackbar = if (opened) {
+                    "Set Onyx battery to Unrestricted so it stays alive in background."
+                } else {
+                    "Open Android Settings → Apps → Onyx → Battery → Unrestricted."
+                }
             )
         }
     }
@@ -1131,6 +1196,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         super.onCleared()
+        VoiceMicCoordinator.release(MicOwner.MAIN_APP)
         wakeWordManager.release()
         voiceController.release()
     }

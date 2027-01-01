@@ -123,6 +123,8 @@ fun SettingsScreen(
     onRunQuickScreenCommand: (String) -> Unit,
     onSaveFormProfile: (OnyxFormProfile) -> Unit,
     onClearFormProfile: () -> Unit,
+    onToggleProactiveWatch: (Boolean) -> Unit,
+    onOpenBatterySettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -306,10 +308,11 @@ fun SettingsScreen(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -323,6 +326,7 @@ fun SettingsScreen(
                             text = "Vosk Offline Engine",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
                         )
                     }
                     Surface(
@@ -330,7 +334,7 @@ fun SettingsScreen(
                         color = voskAccent.copy(alpha = 0.16f),
                     ) {
                         Text(
-                            text = uiState.wakeEngineLabel,
+                            text = if (uiState.voskModelInstalled) "Silent ✓" else "Fallback",
                             style = MaterialTheme.typography.labelSmall,
                             color = voskAccent,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -515,39 +519,67 @@ fun SettingsScreen(
                 PermissionMiniChip("Mic", uiState.hasMicPermission, Modifier.weight(1f))
                 PermissionMiniChip("Alerts", uiState.hasNotificationPermission, Modifier.weight(1f))
                 PermissionMiniChip("Overlay", uiState.hasOverlayPermission, Modifier.weight(1f))
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 PermissionMiniChip("Assist", uiState.isDefaultAssistant, Modifier.weight(1f))
+                PermissionMiniChip("Screen", uiState.isAccessibilityEnabled, Modifier.weight(1f))
+                PermissionMiniChip("Battery", uiState.hasBatteryUnrestricted, Modifier.weight(1f))
             }
             Spacer(modifier = Modifier.height(8.dp))
             val allGranted = uiState.hasMicPermission &&
                 uiState.hasNotificationPermission &&
                 uiState.hasOverlayPermission &&
-                uiState.isDefaultAssistant
-            Button(
-                onClick = onGrantAllPermissions,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("settings_grant_all_permissions_button"),
+                uiState.isDefaultAssistant &&
+                uiState.isAccessibilityEnabled &&
+                uiState.hasBatteryUnrestricted
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = if (allGranted) Icons.Filled.Check else Icons.Outlined.Shield,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(if (allGranted) "All Permissions Active" else "Grant All Permissions")
+                Button(
+                    onClick = onGrantAllPermissions,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_grant_all_permissions_button"),
+                ) {
+                    Icon(
+                        imageVector = if (allGranted) Icons.Filled.Check else Icons.Outlined.Shield,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (allGranted) "All Ready ✓" else "Grant All", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onOpenBatterySettings,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_battery_unrestricted_button"),
+                ) {
+                    Text(
+                        text = if (uiState.hasBatteryUnrestricted) "Battery OK ✓" else "No Kill Mode",
+                        maxLines = 1,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = when {
+                    allGranted ->
+                        "All 6 background & live-control permissions active. Calling/SMS use safe Dialer & SMS Composer (requires your tap)."
                     uiState.isSystemOverlayRunning ->
-                        "Floating 3D Orb is live on top of all apps (30% smaller & translucent)."
+                        "Floating 3D Orb is live on top of all apps. Enable Screen + Battery so Android doesn't pause Jarvis."
                     uiState.isAwakeActive ->
                         "Active Mode ON: screen stays awake and listening until you say \"sleep\" or \"so jao\"."
                     else ->
-                        "Android asks once for Mic, Alerts, Display Over Other Apps, and Default Assistant."
+                        "Tap Grant All to step through Mic, Alerts, Overlay, Screen Control, Battery No-Kill, and Default Assistant."
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (uiState.isSystemOverlayRunning || uiState.isAwakeActive || allGranted) {
+                color = if (allGranted || uiState.isSystemOverlayRunning || uiState.isAwakeActive) {
                     EmeraldPulse
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -592,6 +624,14 @@ fun SettingsScreen(
                 text = "Control any app by voice: see numbered badges (#1, #2...), tap buttons by number or Hindi/English name, scroll, type, Back/Home, and read screen live.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Proactive Jarvis Watch",
+                subtitle = "Safely watch screens & suggest help (Skip Ad, Fill Form, Read Page). Pauses on banking/finance apps.",
+                checked = preferences.proactiveScreenAssist,
+                onCheckedChange = onToggleProactiveWatch,
+                testTag = "settings_proactive_watch_switch",
             )
             Spacer(modifier = Modifier.height(10.dp))
             Row(
@@ -873,7 +913,7 @@ fun SettingsScreen(
             accent = EmeraldPulse,
         ) {
             Text(
-                text = "Local-only storage • Auto-backup disabled • Cleartext HTTP blocked • Sensitive OTP/PIN/card/email/phone fields masked before saving.",
+                text = "Local-only storage • Auto-backup disabled • Cleartext HTTP blocked • Calling & SMS use safe Dialer/Composer intents (no silent calls or SMS) • Sensitive OTP/PIN/card/Aadhaar fields never saved.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -41,6 +41,7 @@ data class UserPreferences(
     val formState: String = "",
     val formPincode: String = "",
     val formAddress: String = "",
+    val proactiveScreenAssist: Boolean = true,
 ) {
     fun toFormProfile(): OnyxFormProfile = OnyxFormProfile(
         fullName = formFullName,
@@ -75,6 +76,7 @@ class PreferencesRepository(private val context: Context) {
         val FORM_STATE = stringPreferencesKey("form_state")
         val FORM_PINCODE = stringPreferencesKey("form_pincode")
         val FORM_ADDRESS = stringPreferencesKey("form_address")
+        val PROACTIVE_SCREEN_ASSIST = booleanPreferencesKey("proactive_screen_assist")
     }
 
     val preferences: Flow<UserPreferences> = context.jarvisDataStore.data.map { prefs ->
@@ -111,6 +113,7 @@ class PreferencesRepository(private val context: Context) {
             formState = prefs[Keys.FORM_STATE].orEmpty(),
             formPincode = prefs[Keys.FORM_PINCODE].orEmpty(),
             formAddress = prefs[Keys.FORM_ADDRESS].orEmpty(),
+            proactiveScreenAssist = prefs[Keys.PROACTIVE_SCREEN_ASSIST] ?: true,
         )
     }
 
@@ -173,5 +176,9 @@ class PreferencesRepository(private val context: Context) {
             it[Keys.FORM_PINCODE] = profile.pincode.trim().take(12)
             it[Keys.FORM_ADDRESS] = profile.address.trim().take(180)
         }
+    }
+
+    suspend fun setProactiveScreenAssist(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.PROACTIVE_SCREEN_ASSIST] = enabled }
     }
 }

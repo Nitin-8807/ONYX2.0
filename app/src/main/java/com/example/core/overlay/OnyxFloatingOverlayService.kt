@@ -47,9 +47,12 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.accessibility.AccessibilityHelper
 import com.example.core.accessibility.OnyxLiveCommandExecutor
+import com.example.core.accessibility.OnyxProactiveHint
 import com.example.core.accessibility.OnyxScreenControlService
+import com.example.core.audio.MicOwner
 import com.example.core.audio.OnyxWakeWordManager
 import com.example.core.audio.VoiceController
+import com.example.core.audio.VoiceMicCoordinator
 import com.example.core.engine.OnyxSystemActionExecutor
 import com.example.core.engine.OnyxTelemetryProvider
 import com.example.core.engine.SafetyFloorAndTaintGuard
@@ -102,6 +105,10 @@ class OnyxFloatingOverlayService : Service() {
     private var statusTextView: TextView? = null
     private var activeBubbleView: TextView? = null
     private var micButtonView: Button? = null
+    private var proactiveBannerView: LinearLayout? = null
+    private var proactiveTextView: TextView? = null
+    private var proactiveActionView: TextView? = null
+    private var currentProactiveHint: OnyxProactiveHint? = null
 
     private var wakeWordManager: OnyxWakeWordManager? = null
     private var voiceController: VoiceController? = null
@@ -121,6 +128,78 @@ class OnyxFloatingOverlayService : Service() {
 
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
+        serviceScope.launch {
+            VoiceMicCoordinator.owner.collect { owner ->
+                if (owner == MicOwner.MAIN_APP && isLiveVoiceOn) {
+                    isLiveVoiceOn = false
+                    wakeWordManager?.stopLoop()
+                    updateMicButtonVisual(active = false)
+                    statusTextView?.text = "Mic moved to Onyx app • Tap 🎤 to resume"
+                }
+            }
+        }
+        serviceScope.launch {
+            OnyxScreenControlService.isConnected.collect { connected ->
+                updateHeaderStatus(connected, OnyxScreenControlService.currentPackage.value)
+            }
+        }
+        serviceScope.launch {
+            OnyxScreenControlService.currentPackage.collect { pkg ->
+                updateHeaderStatus(OnyxScreenControlService.isConnected.value, pkg)
+            }
+        }
+        serviceScope.launch {
+            OnyxScreenControlService.proactiveHint.collect { hint ->
+                currentProactiveHint = hint
+                updateProactiveBanner(hint)
+                orbCanvasView?.setHintPulse(hint != null && !hint.isSafetyNotice)
+            }
+        }
+    }
+
+    private fun updateHeaderStatus(a11yConnected: Boolean, pkg: String) {
+        if (isLiveVoiceOn) return
+        val enabled = a11yConnected || AccessibilityHelper.isEnabled(applicationContext)
+        statusTextView?.apply {
+            val appName = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+            text = when {
+                enabled && appName.isNotBlank() && pkg != packageName -> "Watching $appName • Safe Mode"
+                enabled -> "Live Screen Ctrl ON • Watch Active"
+                else -> "Tap here to enable Screen Ctrl"
+            }
+            setTextColor(Color.parseColor(if (enabled) "#2EE59D" else "#FFB547"))
+        }
+    }
+
+    private fun updateProactiveBanner(hint: OnyxProactiveHint?) {
+        val banner = proactiveBannerView ?: return
+        if (hint == null) {
+            banner.visibility = View.GONE
+            return
+        }
+        banner.visibility = View.VISIBLE
+        proactiveTextView?.text = hint.message
+        val accentHex = if (hint.isSafetyNotice) "#FFB547" else "#2EE59D"
+        val bgHex = if (hint.isSafetyNotice) "#33FFB547" else "#262EE59D"
+        val density = resources.displayMetrics.density
+        banner.background = GradientDrawable().apply {
+            setColor(Color.parseColor(bgHex))
+            cornerRadius = 12f * density
+            setStroke((1f * density).toInt(), Color.parseColor(accentHex))
+        }
+        proactiveTextView?.setTextColor(Color.parseColor(accentHex))
+        val actionView = proactiveActionView
+        if (!hint.actionLabel.isNullOrBlank() && !hint.command.isNullOrBlank()) {
+            actionView?.visibility = View.VISIBLE
+            actionView?.text = hint.actionLabel
+            actionView?.setOnClickListener {
+                val cmd = hint.command
+                OnyxScreenControlService.dismissProactiveHint()
+                sendOverlayPrompt(cmd)
+            }
+        } else {
+            actionView?.visibility = View.GONE
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -149,6 +228,7 @@ class OnyxFloatingOverlayService : Service() {
         super.onDestroy()
         _isRunning.value = false
         streamJob?.cancel()
+        VoiceMicCoordinator.release(MicOwner.FLOATING_OVERLAY)
         wakeWordManager?.release()
         wakeWordManager = null
         voiceController?.release()
@@ -363,15 +443,22 @@ class OnyxFloatingOverlayService : Service() {
             setPadding(dp(10), 0, dp(6), 0)
         }
         val title = TextView(this).apply {
-            text = "ONYX 3D • Floating"
-            setTextColor(Color.parseColor("#00E5FF"))
+            text = "ONYX HUD"
+            setTextColor(Color.parseColor("#38E8FF"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            letterSpacing = 0.08f
         }
+        val a11yOn = AccessibilityHelper.isEnabled(applicationContext)
         val subtitle = TextView(this).apply {
-            text = "Active over any app • Type or tap Mic"
-            setTextColor(Color.parseColor("#A8B9D1"))
+            text = if (a11yOn) "Live Screen Ctrl ON • Vosk Ready" else "Tap here to enable Screen Ctrl"
+            setTextColor(Color.parseColor(if (a11yOn) "#2EE59D" else "#FFB547"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setOnClickListener {
+                if (!AccessibilityHelper.isEnabled(applicationContext)) {
+                    AccessibilityHelper.openAccessibilitySettings(applicationContext)
+                }
+            }
         }
         statusTextView = subtitle
         titleCol.addView(title)
@@ -421,35 +508,85 @@ class OnyxFloatingOverlayService : Service() {
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         appendBubble(
-            text = "Live screen control ready! Tap 🎤 to speak (Vosk zero-beep offline when downloaded) or use quick buttons below.",
+            text = "HUD online. Tap 🎤 for silent voice commands, or use quick controls below.",
             isUser = false,
         )
 
-        // Compact Live Screen Control Bar (#, ↑, ↓, ←, Read)
+        // Proactive Jarvis Watch suggestion bar (updates live when Accessibility watches screens)
+        val proactiveBanner = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(10), dp(7), dp(8), dp(7))
+        }
+        val proactiveText = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(Color.parseColor("#2EE59D"))
+            maxLines = 2
+        }
+        val proactiveAction = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#04101D"))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2EE59D"))
+                cornerRadius = dp(10).toFloat()
+            }
+            visibility = View.GONE
+        }
+        val proactiveDismiss = TextView(this).apply {
+            text = "×"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(Color.parseColor("#9EB4CC"))
+            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setOnClickListener { OnyxScreenControlService.dismissProactiveHint() }
+        }
+        proactiveBanner.addView(proactiveText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        proactiveBanner.addView(
+            proactiveAction,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(6)
+            },
+        )
+        proactiveBanner.addView(proactiveDismiss)
+        proactiveBannerView = proactiveBanner
+        proactiveTextView = proactiveText
+        proactiveActionView = proactiveAction
+        root.addView(
+            proactiveBanner,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                setMargins(dp(10), dp(2), dp(10), dp(2))
+            },
+        )
+        updateProactiveBanner(currentProactiveHint)
+
+        // Compact Live Screen Control Bar (#, ↓, ←, ⌂, Read, Form)
         val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(10), dp(4), dp(10), dp(6))
         }
         val quickActions = listOf(
             "#" to "toggle_numbers",
-            "↑" to "scroll up",
             "↓" to "scroll down",
             "←" to "back",
+            "⌂" to "home",
             "Read" to "read screen",
+            "Form" to "fill form",
         )
         quickActions.forEachIndexed { idx, (label, cmd) ->
             val chip = TextView(this).apply {
                 text = label
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#00E5FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(Color.parseColor("#38E8FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(6), dp(8), dp(6), dp(8))
+                setPadding(dp(4), dp(8), dp(4), dp(8))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#2A00E5FF"))
+                    setColor(Color.parseColor("#2438E8FF"))
                     cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#5500E5FF"))
+                    setStroke(dp(1), Color.parseColor("#5538E8FF"))
                 }
                 setOnClickListener {
                     if (cmd == "toggle_numbers") {
@@ -460,8 +597,8 @@ class OnyxFloatingOverlayService : Service() {
                     }
                 }
             }
-            val lp = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
-                if (idx > 0) marginStart = dp(5)
+            val lp = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                if (idx > 0) marginStart = dp(4)
             }
             quickRow.addView(chip, lp)
         }
@@ -568,11 +705,13 @@ class OnyxFloatingOverlayService : Service() {
             isLiveVoiceOn = false
             wakeWordManager?.stopLoop()
             wakeWordManager?.setAwakeMode(false)
+            VoiceMicCoordinator.release(MicOwner.FLOATING_OVERLAY)
             updateMicButtonVisual(active = false)
             statusTextView?.text = "Voice paused • Tap 🎤 to listen"
             return
         }
 
+        VoiceMicCoordinator.claim(MicOwner.FLOATING_OVERLAY)
         ensureOverlayVoiceReady()
         isLiveVoiceOn = true
         wakeWordManager?.setAwakeMode(true)
@@ -852,6 +991,7 @@ private class Onyx3DOrbView(
 
     private var angleDeg = 0f
     private var awake = false
+    private var hintPulse = false
     private var animator: ValueAnimator? = null
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -863,7 +1003,13 @@ private class Onyx3DOrbView(
 
     fun setAwakeVisual(isAwake: Boolean) {
         awake = isAwake
-        alpha = if (isAwake) 0.88f else 0.58f
+        alpha = if (isAwake || hintPulse) 0.88f else 0.58f
+        invalidate()
+    }
+
+    fun setHintPulse(active: Boolean) {
+        hintPulse = active
+        alpha = if (awake || hintPulse) 0.88f else 0.58f
         invalidate()
     }
 
@@ -897,7 +1043,11 @@ private class Onyx3DOrbView(
         val r = min(cx, cy) * 0.90f
         if (r <= 0f) return
 
-        val activeGlow = if (awake) Color.parseColor("#18E6A4") else accentColor
+        val activeGlow = when {
+            awake -> Color.parseColor("#18E6A4")
+            hintPulse -> Color.parseColor("#FFB547")
+            else -> accentColor
+        }
 
         // Translucent 3D obsidian sphere body
         fillPaint.shader = RadialGradient(

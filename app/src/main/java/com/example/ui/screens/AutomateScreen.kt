@@ -97,7 +97,10 @@ fun AutomateScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(10.dp))
-        OfflineAiBanner()
+        OfflineAiBanner(
+            cloudAiMode = preferences.cloudAiMode,
+            hasCustomKey = uiState.hasCustomApiKey,
+        )
         Spacer(modifier = Modifier.height(14.dp))
 
         // Interactive phone simulation overlay canvas
