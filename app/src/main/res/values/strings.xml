@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Onyx</string>
+    <string name="nav_companion">Onyx</string>
+    <string name="nav_automate">Ink</string>
+    <string name="nav_tools">System</string>
+    <string name="nav_history">Memory</string>
+    <string name="nav_settings">Settings</string>
+    <string name="ai_offline_notice">Offline Local Brain (1–2 GB Lite)</string>
+    <string name="ai_firebase_notice">Cloud Gemini • Firebase AI Logic (No key needed)</string>
+    <string name="ai_custom_key_notice">Cloud Gemini • Custom API Key</string>
+    <string name="voice_hint">Ask Onyx or say \"Remember…\"</string>
+    <string name="voice_call_title">Onyx Live Voice Link</string>
+    <string name="mic_permission_rationale">Microphone access lets you speak commands directly to Onyx.</string>
+    <string name="cd_mic_button">Speak a command to Onyx</string>
+    <string name="cd_send_button">Send command to Onyx</string>
+    <string name="cd_live_call">Open Onyx live voice link</string>
+    <string name="cd_end_call">End live voice link</string>
+    <string name="cd_prev_companion">Previous core</string>
+    <string name="cd_next_companion">Next core</string>
+    <string name="cd_jarvis_backdrop">Onyx obsidian horizon backdrop</string>
+    <string name="cd_toggle_mute">Toggle microphone mute</string>
+    <string name="cd_toggle_tts">Toggle Onyx voice output</string>
+    <string name="cd_delete_item">Delete entry</string>
+    <string name="cd_run_macro">Run macro</string>
+    <string name="cd_play_plan">Play automation plan</string>
+    <string name="cd_step_plan">Step automation plan</string>
+    <string name="cd_reset_plan">Reset automation plan</string>
+    <string name="cd_refresh_telemetry">Refresh device telemetry</string>
+    <string name="cd_toggle_torch">Toggle device flashlight</string>
+    <string name="cd_open_settings">Open Settings</string>
+    <string name="cd_toggle_key_visibility">Toggle API key visibility</string>
+    <string name="cd_wake_onyx">Wake Onyx active session</string>
+    <string name="cd_sleep_onyx">Put Onyx to sleep</string>
+    <string name="cd_minimize_floating_chat">Minimize floating 3D chat box</string>
+</resources>

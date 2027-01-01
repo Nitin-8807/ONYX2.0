@@ -1,0 +1,6 @@
+{
+  "name": "Onyx",
+  "description": "Intelligent AI voice and device companion featuring the Onyx on-device reasoning engine, real Android system controls, live hardware telemetry, 6 animated 3D cores, Line-DSL visual ink planning, cross-script matching, and safety guardrails.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,812 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.NightsStay
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.Assistant
+import androidx.compose.material.icons.outlined.CloudDone
+import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Hearing
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.core.engine.BrainRamProfile
+import com.example.core.model.CompanionPersona
+import com.example.core.model.VisualInkStyle
+import com.example.data.local.CloudAiMode
+import com.example.data.local.UserPreferences
+import com.example.ui.JarvisUiState
+import com.example.ui.theme.CoralFlare
+import com.example.ui.theme.EmeraldPulse
+import com.example.ui.theme.SolarAmber
+
+@Composable
+fun SettingsScreen(
+    uiState: JarvisUiState,
+    preferences: UserPreferences,
+    onSelectBrainProfile: (BrainRamProfile) -> Unit,
+    onCompactBrainHeap: () -> Unit,
+    onTeachFact: (String, String) -> Unit,
+    onSelectCompanion: (CompanionPersona) -> Unit,
+    onSelectInkStyle: (VisualInkStyle) -> Unit,
+    onToggleBadges: (Boolean) -> Unit,
+    onToggleDarkTheme: (Boolean) -> Unit,
+    onToggleTts: (Boolean) -> Unit,
+    onSpeechRateChange: (Float) -> Unit,
+    onTestVoice: () -> Unit,
+    onClearAllLogs: () -> Unit,
+    onClearLearnedFacts: () -> Unit,
+    onSelectCloudAiMode: (CloudAiMode) -> Unit,
+    onSaveCustomApiKey: (String) -> Unit,
+    onClearCustomApiKey: () -> Unit,
+    onToggleWakeWord: (Boolean) -> Unit,
+    onSaveWakePhrase: (String) -> Unit,
+    onToggleFloatingChat: (Boolean) -> Unit,
+    onWakeOrSleepClick: () -> Unit,
+    onOpenDefaultAssistantSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scrollState = rememberScrollState()
+    val stats = uiState.brainStats
+    val heapFraction = (stats.appHeapUsedMb / stats.appHeapMaxMb).coerceIn(0.02f, 1f)
+
+    var showTeachDialog by remember { mutableStateOf(false) }
+    var showClearLogsDialog by remember { mutableStateOf(false) }
+    var showClearFactsDialog by remember { mutableStateOf(false) }
+    var showRemoveKeyDialog by remember { mutableStateOf(false) }
+    var newTopic by remember { mutableStateOf("") }
+    var newFact by remember { mutableStateOf("") }
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var showApiKey by remember { mutableStateOf(false) }
+    var wakePhraseDraft by remember(preferences.wakePhrase) { mutableStateOf(preferences.wakePhrase) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(horizontal = 16.dp),
+    ) {
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Text(
+            text = "Offline Local Brain, 3D core, voice, and privacy controls",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 1. Offline Local Brain & Low-RAM Control Card
+        SettingsSectionCard(
+            icon = Icons.Outlined.Memory,
+            title = "Offline Local Brain (1–2 GB RAM)",
+            accent = MaterialTheme.colorScheme.primary,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Active Mode: ${stats.effectiveModeLabel}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = EmeraldPulse,
+                )
+                Text(
+                    text = "${"%.1f".format(stats.appHeapUsedMb)} / ${"%.0f".format(stats.appHeapMaxMb)} MB",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            LinearProgressIndicator(
+                progress = { heapFraction },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(CircleShape),
+                color = if (heapFraction < 0.7f) EmeraldPulse else SolarAmber,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Profile chips
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BrainRamProfile.entries.forEach { profile ->
+                    FilterChip(
+                        selected = preferences.brainRamProfile == profile,
+                        onClick = { onSelectBrainProfile(profile) },
+                        label = {
+                            Text(
+                                text = profile.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("brain_profile_${profile.name.lowercase()}"),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatChip(
+                    label = "Built-in Topics",
+                    value = stats.knowledgeEntries.toString(),
+                    modifier = Modifier.weight(1f),
+                )
+                StatChip(
+                    label = "Learned Facts",
+                    value = stats.learnedFactsCount.toString(),
+                    modifier = Modifier.weight(1f),
+                )
+                StatChip(
+                    label = "Context",
+                    value = "${stats.contextWindowTurns} turns",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { showTeachDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_teach_fact_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Teach Fact")
+                }
+                OutlinedButton(
+                    onClick = onCompactBrainHeap,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_compact_ram_button"),
+                ) {
+                    Icon(Icons.Filled.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Free RAM")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 1b. Wake Word, Active-Until-Sleep, Floating 3D Chat & Default Assistant
+        SettingsSectionCard(
+            icon = Icons.Outlined.Hearing,
+            title = "Wake Word & Default Assistant",
+            accent = if (uiState.isAwakeActive) EmeraldPulse else MaterialTheme.colorScheme.primary,
+        ) {
+            SettingsToggleRow(
+                title = "Hands-Free Wake Word",
+                subtitle = "Listen for \"${preferences.wakePhrase}\" while Onyx is open",
+                checked = preferences.wakeWordEnabled,
+                onCheckedChange = onToggleWakeWord,
+                testTag = "settings_wake_word_switch",
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            SettingsToggleRow(
+                title = "Floating 3D Orb & Chat Box",
+                subtitle = "Keep draggable 3D chat orb across all tabs",
+                checked = preferences.floatingChatEnabled,
+                onCheckedChange = onToggleFloatingChat,
+                testTag = "settings_floating_chat_switch",
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = wakePhraseDraft,
+                    onValueChange = { wakePhraseDraft = it },
+                    label = { Text("Wake Phrase") },
+                    placeholder = { Text("hey onyx") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_wake_phrase_input"),
+                )
+                Button(
+                    onClick = { onSaveWakePhrase(wakePhraseDraft) },
+                    modifier = Modifier.testTag("settings_save_wake_phrase_button"),
+                ) {
+                    Text("Save")
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onWakeOrSleepClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_wake_sleep_button"),
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isAwakeActive) Icons.Filled.NightsStay else Icons.Filled.WbSunny,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (uiState.isAwakeActive) "Sleep Now" else "Wake Now")
+                }
+                OutlinedButton(
+                    onClick = onOpenDefaultAssistantSettings,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_default_assistant_button"),
+                ) {
+                    Icon(Icons.Outlined.Assistant, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (uiState.isDefaultAssistant) "Default ✓" else "Set Default")
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = if (uiState.isAwakeActive) {
+                    "Active Mode ON: screen stays awake and listening until you say \"sleep\" or \"so jao\"."
+                } else {
+                    "Default Assistant: ${if (uiState.isDefaultAssistant) "Onyx is your active system assistant." else "Tap Set Default to open Android's assistant chooser."}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (uiState.isAwakeActive || uiState.isDefaultAssistant) EmeraldPulse else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 2. Appearance & Core Card
+        SettingsSectionCard(
+            icon = Icons.Outlined.Palette,
+            title = "Appearance & Visual Core",
+            accent = MaterialTheme.colorScheme.tertiary,
+        ) {
+            SettingsToggleRow(
+                title = "Obsidian Dark Theme",
+                subtitle = "Switch between dark cockpit and light ceramic",
+                checked = preferences.darkTheme,
+                onCheckedChange = onToggleDarkTheme,
+                testTag = "settings_theme_switch",
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Active 3D Core",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
+            ) {
+                items(CompanionPersona.entries) { persona ->
+                    val selected = preferences.selectedCompanion == persona
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) persona.accentColor.copy(alpha = 0.22f)
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) persona.accentColor else MaterialTheme.colorScheme.outlineVariant,
+                                shape = RoundedCornerShape(14.dp),
+                            )
+                            .clickable { onSelectCompanion(persona) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(persona.accentColor),
+                            )
+                            Text(
+                                text = persona.displayName,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = persona.accentColor,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Visual Ink Stroke",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(VisualInkStyle.entries) { style ->
+                    FilterChip(
+                        selected = preferences.visualInkStyle == style,
+                        onClick = { onSelectInkStyle(style) },
+                        label = { Text(style.label) },
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            SettingsToggleRow(
+                title = "Numeric Overlay Badges",
+                subtitle = "Show 1..10 labels in Visual Ink preview",
+                checked = preferences.showNumericBadges,
+                onCheckedChange = onToggleBadges,
+                testTag = "settings_badges_switch",
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 3. Voice & Audio Card
+        SettingsSectionCard(
+            icon = Icons.Outlined.RecordVoiceOver,
+            title = "Voice & Speech",
+            accent = MaterialTheme.colorScheme.secondary,
+        ) {
+            SettingsToggleRow(
+                title = "Spoken Replies (On-Device TTS)",
+                subtitle = "Speak Onyx answers aloud automatically",
+                checked = preferences.ttsEnabled,
+                onCheckedChange = onToggleTts,
+                testTag = "settings_tts_switch",
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Voice Rate: ${"%.1f".format(preferences.speechRate)}x",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                TextButton(
+                    onClick = onTestVoice,
+                    modifier = Modifier.testTag("settings_test_voice_button"),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Test Voice")
+                }
+            }
+            Slider(
+                value = preferences.speechRate,
+                onValueChange = onSpeechRateChange,
+                valueRange = 0.6f..1.6f,
+                modifier = Modifier.testTag("speech_rate_slider"),
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 4. Safety, Privacy & Storage
+        SettingsSectionCard(
+            icon = Icons.Outlined.Shield,
+            title = "Privacy & Storage",
+            accent = EmeraldPulse,
+        ) {
+            Text(
+                text = "Local-only storage • Auto-backup disabled • Cleartext HTTP blocked • Sensitive OTP/PIN/card/email/phone fields masked before saving.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { showClearFactsDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_clear_facts_button"),
+                ) {
+                    Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = SolarAmber, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Clear Facts")
+                }
+                OutlinedButton(
+                    onClick = { showClearLogsDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_clear_logs_button"),
+                ) {
+                    Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = CoralFlare, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Clear Logs")
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 5. Dual Cloud Gemini Provider & API Key Manager
+        val cloudAccent = when (preferences.cloudAiMode) {
+            CloudAiMode.FIREBASE_AI_LOGIC -> EmeraldPulse
+            CloudAiMode.CUSTOM_API_KEY -> if (uiState.hasCustomApiKey) EmeraldPulse else SolarAmber
+            CloudAiMode.OFFLINE_ONLY -> SolarAmber
+        }
+        val cloudIcon = when (preferences.cloudAiMode) {
+            CloudAiMode.FIREBASE_AI_LOGIC -> Icons.Outlined.CloudDone
+            CloudAiMode.CUSTOM_API_KEY -> Icons.Outlined.Key
+            CloudAiMode.OFFLINE_ONLY -> Icons.Outlined.CloudOff
+        }
+        SettingsSectionCard(
+            icon = cloudIcon,
+            title = "Cloud Gemini & API Key",
+            accent = cloudAccent,
+        ) {
+            Text(
+                text = "Local commands and your 1–2 GB Local Brain always run offline first. Choose how Onyx answers open-ended questions:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                CloudAiMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = preferences.cloudAiMode == mode,
+                        onClick = { onSelectCloudAiMode(mode) },
+                        label = {
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cloud_mode_${mode.name.lowercase()}"),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            val statusSummary = when (preferences.cloudAiMode) {
+                CloudAiMode.FIREBASE_AI_LOGIC ->
+                    "Active: Firebase AI Logic (ready — no API key needed)."
+                CloudAiMode.CUSTOM_API_KEY ->
+                    if (uiState.hasCustomApiKey) {
+                        "Active: Custom API Key (${uiState.maskedCustomApiKey ?: "Saved"})."
+                    } else {
+                        "Custom Key selected — paste your Gemini API key below to connect."
+                    }
+                CloudAiMode.OFFLINE_ONLY ->
+                    "Active: Offline Only — no internet calls will be made."
+            }
+            Text(
+                text = statusSummary,
+                style = MaterialTheme.typography.labelLarge,
+                color = cloudAccent,
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "Optional: Your Gemini API Key",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (uiState.hasCustomApiKey) {
+                    "Saved encrypted on this device: ${uiState.maskedCustomApiKey}. Paste a new key below to replace it."
+                } else {
+                    "Paste your Gemini API key here if you prefer using your own key instead of Firebase AI Logic."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedTextField(
+                value = apiKeyDraft,
+                onValueChange = { apiKeyDraft = it },
+                label = { Text("Gemini API Key") },
+                placeholder = { Text("Paste key…") },
+                singleLine = true,
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(
+                        onClick = { showApiKey = !showApiKey },
+                        modifier = Modifier.testTag("toggle_api_key_visibility"),
+                    ) {
+                        Icon(
+                            imageVector = if (showApiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = stringResource(R.string.cd_toggle_key_visibility),
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("custom_api_key_input"),
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        onSaveCustomApiKey(apiKeyDraft)
+                        apiKeyDraft = ""
+                        showApiKey = false
+                    },
+                    enabled = apiKeyDraft.isNotBlank(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_api_key_button"),
+                ) {
+                    Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save Key")
+                }
+                OutlinedButton(
+                    onClick = { showRemoveKeyDialog = true },
+                    enabled = uiState.hasCustomApiKey,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("remove_api_key_button"),
+                ) {
+                    Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = CoralFlare, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Remove")
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Encrypted with Android Keystore on this device, excluded from backups, and never logged. Only sent over HTTPS when Custom Key mode is active.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
+    }
+
+    if (showTeachDialog) {
+        AlertDialog(
+            onDismissRequest = { showTeachDialog = false },
+            title = { Text("Teach Local Brain") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newTopic,
+                        onValueChange = { newTopic = it },
+                        label = { Text("Topic (e.g. Study time)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newFact,
+                        onValueChange = { newFact = it },
+                        label = { Text("Fact to remember offline") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (newTopic.isNotBlank() && newFact.isNotBlank()) {
+                            onTeachFact(newTopic, newFact)
+                            newTopic = ""
+                            newFact = ""
+                            showTeachDialog = false
+                        }
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTeachDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showClearLogsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearLogsDialog = false },
+            title = { Text("Clear conversation logs?") },
+            text = { Text("This deletes saved conversation entries stored on this device.") },
+            confirmButton = {
+                TextButton(onClick = { onClearAllLogs(); showClearLogsDialog = false }) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearLogsDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showClearFactsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearFactsDialog = false },
+            title = { Text("Clear learned facts?") },
+            text = { Text("This removes custom facts you taught Onyx's local brain.") },
+            confirmButton = {
+                TextButton(onClick = { onClearLearnedFacts(); showClearFactsDialog = false }) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearFactsDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showRemoveKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showRemoveKeyDialog = false },
+            title = { Text("Remove saved API key?") },
+            text = { Text("Your encrypted custom Gemini API key will be erased from this device. Firebase AI Logic stays available with no key needed.") },
+            confirmButton = {
+                TextButton(onClick = { onClearCustomApiKey(); showRemoveKeyDialog = false }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveKeyDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    icon: ImageVector,
+    title: String,
+    accent: Color,
+    content: @Composable () -> Unit,
+) {
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(22.dp)),
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}
+
+@Composable
+private fun StatChip(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(value, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+    }
+}
