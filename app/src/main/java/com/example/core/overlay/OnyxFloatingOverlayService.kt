@@ -1,5 +1,6 @@
 package com.example.core.overlay
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Notification
@@ -9,6 +10,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -40,9 +42,14 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.core.accessibility.AccessibilityHelper
+import com.example.core.accessibility.OnyxLiveCommandExecutor
+import com.example.core.accessibility.OnyxScreenControlService
 import com.example.core.audio.OnyxWakeWordManager
+import com.example.core.audio.VoiceController
 import com.example.core.engine.OnyxSystemActionExecutor
 import com.example.core.engine.OnyxTelemetryProvider
 import com.example.core.engine.SafetyFloorAndTaintGuard
@@ -94,6 +101,11 @@ class OnyxFloatingOverlayService : Service() {
     private var inputField: EditText? = null
     private var statusTextView: TextView? = null
     private var activeBubbleView: TextView? = null
+    private var micButtonView: Button? = null
+
+    private var wakeWordManager: OnyxWakeWordManager? = null
+    private var voiceController: VoiceController? = null
+    private var isLiveVoiceOn = false
 
     private var isExpanded = false
     private var accentColorInt: Int = Color.parseColor("#00E5FF")
@@ -137,6 +149,10 @@ class OnyxFloatingOverlayService : Service() {
         super.onDestroy()
         _isRunning.value = false
         streamJob?.cancel()
+        wakeWordManager?.release()
+        wakeWordManager = null
+        voiceController?.release()
+        voiceController = null
         orbCanvasView?.stopAnimation()
         miniOrbCanvasView?.stopAnimation()
         removeViewSafely(chatPanel)
@@ -295,7 +311,7 @@ class OnyxFloatingOverlayService : Service() {
         }
 
         val widthPx = min(resources.displayMetrics.widthPixels - dp(24), dp(360))
-        val heightPx = min((resources.displayMetrics.heightPixels * 0.50f).toInt(), dp(420))
+        val heightPx = min((resources.displayMetrics.heightPixels * 0.54f).toInt(), dp(460))
 
         chatParams = WindowManager.LayoutParams(
             widthPx,
@@ -405,9 +421,51 @@ class OnyxFloatingOverlayService : Service() {
         root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         appendBubble(
-            text = "Onyx floating 3D chat box ready! Ask anything over any app — or type \"sleep\" to hide.",
+            text = "Live screen control ready! Tap 🎤 to speak (Vosk zero-beep offline when downloaded) or use quick buttons below.",
             isUser = false,
         )
+
+        // Compact Live Screen Control Bar (#, ↑, ↓, ←, Read)
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        val quickActions = listOf(
+            "#" to "toggle_numbers",
+            "↑" to "scroll up",
+            "↓" to "scroll down",
+            "←" to "back",
+            "Read" to "read screen",
+        )
+        quickActions.forEachIndexed { idx, (label, cmd) ->
+            val chip = TextView(this).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#00E5FF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(6), dp(8), dp(6), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#2A00E5FF"))
+                    cornerRadius = dp(12).toFloat()
+                    setStroke(dp(1), Color.parseColor("#5500E5FF"))
+                }
+                setOnClickListener {
+                    if (cmd == "toggle_numbers") {
+                        val next = !OnyxScreenControlService.isNumbersOverlayVisible.value
+                        sendOverlayPrompt(if (next) "show numbers" else "hide numbers")
+                    } else {
+                        sendOverlayPrompt(cmd)
+                    }
+                }
+            }
+            val lp = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                if (idx > 0) marginStart = dp(5)
+            }
+            quickRow.addView(chip, lp)
+        }
+        root.addView(quickRow)
 
         // Input bar
         val inputRow = LinearLayout(this).apply {
@@ -434,10 +492,10 @@ class OnyxFloatingOverlayService : Service() {
                 setStroke(dp(1), Color.parseColor("#6600E5FF"))
             }
             setOnClickListener {
-                launchMainAppAwake()
-                collapseChatBox()
+                toggleOverlayLiveVoice()
             }
         }
+        micButtonView = micBtn
         inputRow.addView(micBtn, LinearLayout.LayoutParams(dp(42), dp(42)))
 
         val edit = EditText(this).apply {
@@ -495,24 +553,130 @@ class OnyxFloatingOverlayService : Service() {
         chatPanel = root
     }
 
+    private fun toggleOverlayLiveVoice() {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            appendBubble("Grant Microphone permission in Onyx first to use live voice.", isUser = false)
+            launchMainAppAwake()
+            return
+        }
+
+        if (isLiveVoiceOn) {
+            isLiveVoiceOn = false
+            wakeWordManager?.stopLoop()
+            wakeWordManager?.setAwakeMode(false)
+            updateMicButtonVisual(active = false)
+            statusTextView?.text = "Voice paused • Tap 🎤 to listen"
+            return
+        }
+
+        ensureOverlayVoiceReady()
+        isLiveVoiceOn = true
+        wakeWordManager?.setAwakeMode(true)
+        wakeWordManager?.startLoop()
+        updateMicButtonVisual(active = true)
+        statusTextView?.text = "Listening live… say \"show numbers\", \"tap 3\", \"scroll down\""
+    }
+
+    private fun ensureOverlayVoiceReady() {
+        if (wakeWordManager != null) return
+        val voice = VoiceController(
+            context = applicationContext,
+            onSpeakingStateChanged = { speaking -> wakeWordManager?.pauseForSpeech(speaking) },
+        )
+        voiceController = voice
+        wakeWordManager = OnyxWakeWordManager(
+            context = applicationContext,
+            onWakeDetected = { trailing ->
+                isLiveVoiceOn = true
+                updateMicButtonVisual(active = true)
+                if (!trailing.isNullOrBlank()) sendOverlayPrompt(trailing)
+            },
+            onCommandHeard = { cmd ->
+                sendOverlayPrompt(cmd)
+            },
+            onSleepDetected = {
+                isLiveVoiceOn = false
+                wakeWordManager?.stopLoop()
+                updateMicButtonVisual(active = false)
+                statusTextView?.text = "Sleeping • Tap 🎤 anytime"
+                collapseChatBox()
+            },
+            onPartialText = { partial ->
+                if (partial.isNotBlank()) {
+                    statusTextView?.text = "Heard: $partial"
+                }
+            },
+            onListeningChanged = { listening ->
+                orbCanvasView?.setAwakeVisual(listening || isExpanded)
+            },
+            onErrorMessage = { msg ->
+                statusTextView?.text = msg
+            },
+            onEngineChanged = { engineLabel ->
+                if (isLiveVoiceOn) {
+                    statusTextView?.text = "$engineLabel • Listening…"
+                }
+            },
+        )
+    }
+
+    private fun updateMicButtonVisual(active: Boolean) {
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+        micButtonView?.apply {
+            text = if (active) "⏹" else "🎤"
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(if (active) "#4418E6A4" else "#2A00E5FF"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor(if (active) "#CC18E6A4" else "#6600E5FF"))
+            }
+        }
+    }
+
     private fun sendOverlayPrompt(raw: String) {
         val prompt = raw.trim()
         if (prompt.isEmpty()) return
 
         if (OnyxWakeWordManager.matchesSleepPhrase(prompt.lowercase())) {
+            isLiveVoiceOn = false
+            wakeWordManager?.stopLoop()
+            updateMicButtonVisual(active = false)
             collapseChatBox()
             return
         }
 
         val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
         appendBubble(safePrompt, isUser = true)
-        val replyBubble = appendBubble("Thinking…", isUser = false)
-        activeBubbleView = replyBubble
-        statusTextView?.text = "Reasoning…"
 
         streamJob?.cancel()
         streamJob = serviceScope.launch {
             val prefs = prefsRepo.preferences.first()
+            // 1. Live screen, Form Fill, YouTube, Browser & Official Portal commands execute immediately
+            val liveResult = OnyxLiveCommandExecutor.tryExecute(
+                context = applicationContext,
+                rawPrompt = prompt,
+                formProfile = prefs.toFormProfile(),
+            )
+            if (liveResult.handled) {
+                appendBubble(liveResult.replySpeech, isUser = false)
+                statusTextView?.text = "Live • ${liveResult.intentTag}"
+                if (liveResult.needsAccessibility) {
+                    AccessibilityHelper.openAccessibilitySettings(applicationContext)
+                }
+                if (prefs.ttsEnabled) {
+                    voiceController?.speak(liveResult.replySpeech)
+                }
+                return@launch
+            }
+
+            val replyBubble = appendBubble("Thinking…", isUser = false)
+            activeBubbleView = replyBubble
+            statusTextView?.text = "Reasoning…"
+
             val memories = database.learnedMemoryDao().getAllSnapshot()
             val telemetry = OnyxTelemetryProvider.snapshot(applicationContext, isTorchOn = false)
             var savedTaught = false
@@ -539,7 +703,17 @@ class OnyxFloatingOverlayService : Service() {
                         }
                     }
                     chunk.systemAction?.let { action ->
-                        if (!action.requiresConfirm) {
+                        val autoIntents = setOf(
+                            "HARDWARE_TORCH",
+                            "SET_TIMER",
+                            "SET_ALARM",
+                            "VOLUME_CONTROL",
+                            "OPEN_PANEL",
+                            "OPEN_CAMERA",
+                            "MAPS_ROUTE",
+                            "WEB_SEARCH",
+                        )
+                        if (!action.requiresConfirm && !chunk.isSampleCloudNotice && chunk.intentTag in autoIntents) {
                             OnyxSystemActionExecutor.execute(applicationContext, action)
                         }
                     }

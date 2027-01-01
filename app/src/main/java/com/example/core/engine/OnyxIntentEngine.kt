@@ -107,7 +107,7 @@ object OnyxIntentEngine {
             trace += OnyxReasoningStep("Route", "AlarmClock alarm → $formatted", 1)
             return OnyxDecision(
                 intentTag = "SET_ALARM",
-                speechText = "Alarm staged for $formatted. Tap Execute to confirm in your Clock app.",
+                speechText = "Setting alarm for $formatted in your Clock app.",
                 dslLines = listOf("SAY Staging alarm for $formatted", "OPEN Clock", "DONE"),
                 systemAction = action,
                 safetyReport = audit,
@@ -231,7 +231,7 @@ object OnyxIntentEngine {
             trace += OnyxReasoningStep("Route", "AudioManager → $label", 1)
             return OnyxDecision(
                 intentTag = "VOLUME_CONTROL",
-                speechText = "Current media volume is ${telemetry.mediaVolumePercent}%. Tap Execute to $label.",
+                speechText = "Adjusting media volume — $label.",
                 dslLines = listOf("SAY Adjusting volume", "OPEN AudioControl", "DONE"),
                 systemAction = OnyxSystemAction.AdjustVolume(dir, label),
                 safetyReport = audit,
@@ -255,7 +255,7 @@ object OnyxIntentEngine {
                 trace += OnyxReasoningStep("Route", "Intent → ${route.second}", 1)
                 return OnyxDecision(
                     intentTag = "OPEN_PANEL",
-                    speechText = "${route.second} route locked. Tap Execute to launch it right away.",
+                    speechText = "Opening ${route.second} now.",
                     dslLines = listOf("SAY Opening ${route.second}", "OPEN ${route.second}", "DRAW 780,210 Settings", "DONE"),
                     systemAction = OnyxSystemAction.OpenSettings(route.first, route.second),
                     safetyReport = audit,
@@ -268,7 +268,7 @@ object OnyxIntentEngine {
             trace += OnyxReasoningStep("Route", "MediaStore → Camera", 1)
             return OnyxDecision(
                 intentTag = "OPEN_CAMERA",
-                speechText = "Camera launch ready. Tap Execute to open your camera.",
+                speechText = "Opening your Camera now.",
                 dslLines = listOf("SAY Launching Camera", "OPEN Camera", "DONE"),
                 systemAction = OnyxSystemAction.OpenCamera(),
                 safetyReport = audit,
@@ -283,7 +283,7 @@ object OnyxIntentEngine {
             trace += OnyxReasoningStep("Route", "Geo intent → \"$dest\"", 1)
             return OnyxDecision(
                 intentTag = "MAPS_ROUTE",
-                speechText = "Navigation query ready for \"$dest\". Tap Execute to open Maps.",
+                speechText = "Opening Maps for \"$dest\".",
                 dslLines = listOf("SAY Opening Maps for $dest", "OPEN Maps", "DONE"),
                 systemAction = OnyxSystemAction.OpenMaps(dest),
                 safetyReport = audit,
@@ -297,7 +297,7 @@ object OnyxIntentEngine {
             trace += OnyxReasoningStep("Route", "Browser search → \"$query\"", 1)
             return OnyxDecision(
                 intentTag = "WEB_SEARCH",
-                speechText = "Web search ready for \"$query\". Tap Execute to open it in your browser.",
+                speechText = "Searching for \"$query\" in your browser.",
                 dslLines = listOf("SAY Searching for $query", "OPEN Browser", "DONE"),
                 systemAction = OnyxSystemAction.WebSearch(query),
                 safetyReport = audit,

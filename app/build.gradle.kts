@@ -121,6 +121,8 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation("com.alphacephei:vosk-android:0.3.75@aar")
+  implementation("net.java.dev.jna:jna:5.18.1@aar")
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

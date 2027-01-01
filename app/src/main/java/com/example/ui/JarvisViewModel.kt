@@ -7,9 +7,15 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.accessibility.AccessibilityHelper
+import com.example.core.accessibility.OnyxFormProfile
+import com.example.core.accessibility.OnyxLiveCommandExecutor
+import com.example.core.accessibility.OnyxScreenControlService
 import com.example.core.assistant.DefaultAssistantHelper
 import com.example.core.audio.OnyxWakeWordManager
 import com.example.core.audio.VoiceController
+import com.example.core.audio.VoskModelLang
+import com.example.core.audio.VoskModelManager
 import com.example.core.overlay.OnyxFloatingOverlayService
 import com.example.core.overlay.SystemOverlayHelper
 import com.example.core.engine.BrainMemoryStats
@@ -105,6 +111,15 @@ data class JarvisUiState(
     val isSystemOverlayRunning: Boolean = false,
     val hasMicPermission: Boolean = false,
     val hasNotificationPermission: Boolean = false,
+    val voskModelInstalled: Boolean = false,
+    val voskInstalledLangLabel: String? = null,
+    val isVoskDownloading: Boolean = false,
+    val voskDownloadProgress: Int = 0,
+    val wakeEngineLabel: String = OnyxWakeWordManager.ENGINE_ANDROID_FALLBACK,
+    val isAccessibilityEnabled: Boolean = false,
+    val isScreenNumbersVisible: Boolean = false,
+    val liveScreenNodeCount: Int = 0,
+    val liveScreenPackage: String = "",
     val statusSnackbar: String? = null,
 )
 
@@ -126,6 +141,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         onPartialText = { partial -> _uiState.update { it.copy(livePartialTranscript = partial) } },
         onListeningChanged = { listening -> _uiState.update { it.copy(isWakeListening = listening) } },
         onErrorMessage = { msg -> _uiState.update { it.copy(statusSnackbar = msg) } },
+        onEngineChanged = { label -> _uiState.update { it.copy(wakeEngineLabel = label) } },
     )
     private val voiceController = VoiceController(
         context = application,
@@ -161,6 +177,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private var streamJob: Job? = null
     private var playJob: Job? = null
+    private var voskDownloadJob: Job? = null
     private var nextMessageId = 1L
 
     init {
@@ -168,10 +185,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         refreshKeyStatus()
         refreshDefaultAssistantStatus()
         refreshOverlayStatus()
+        refreshVoskStatus()
         seedInitialDataIfNeeded()
         viewModelScope.launch {
             OnyxFloatingOverlayService.isRunning.collect { running ->
                 _uiState.update { it.copy(isSystemOverlayRunning = running) }
+            }
+        }
+        viewModelScope.launch {
+            OnyxScreenControlService.isConnected.collect { connected ->
+                _uiState.update {
+                    it.copy(isAccessibilityEnabled = connected || AccessibilityHelper.isEnabled(appContext))
+                }
+            }
+        }
+        viewModelScope.launch {
+            OnyxScreenControlService.isNumbersOverlayVisible.collect { visible ->
+                _uiState.update { it.copy(isScreenNumbersVisible = visible) }
+            }
+        }
+        viewModelScope.launch {
+            OnyxScreenControlService.lastSnapshot.collect { nodes ->
+                _uiState.update { it.copy(liveScreenNodeCount = nodes.count { n -> n.isClickable || n.isEditable }) }
+            }
+        }
+        viewModelScope.launch {
+            OnyxScreenControlService.currentPackage.collect { pkg ->
+                _uiState.update { it.copy(liveScreenPackage = pkg) }
             }
         }
         viewModelScope.launch {
@@ -333,6 +373,41 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        // Instant live screen control, form fill, YouTube, browser & official portals
+        val liveResult = OnyxLiveCommandExecutor.tryExecute(
+            context = appContext,
+            rawPrompt = prompt,
+            formProfile = preferences.value.toFormProfile(),
+        )
+        if (liveResult.handled) {
+            val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
+            val userMsg = OnyxChatMessage(id = nextMessageId++, isUser = true, text = safePrompt)
+            val botMsg = OnyxChatMessage(
+                id = nextMessageId++,
+                isUser = false,
+                text = liveResult.replySpeech,
+                companionName = preferences.value.selectedCompanion.displayName,
+                intentTag = liveResult.intentTag,
+                safetySeverity = if (liveResult.blockedSensitive) SafetySeverity.CONFIRM_REQUIRED else SafetySeverity.SAFE,
+            )
+            _uiState.update {
+                it.copy(
+                    promptInput = if (overridePrompt == null) "" else it.promptInput,
+                    lastUserPrompt = prompt,
+                    lastIntentTag = liveResult.intentTag,
+                    streamingSpeech = liveResult.replySpeech,
+                    isStreaming = false,
+                    animationState = CompanionAnimationState.HAPPY,
+                    chatMessages = (it.chatMessages + userMsg + botMsg).takeLast(12),
+                    statusSnackbar = liveResult.replySpeech,
+                )
+            }
+            if (preferences.value.ttsEnabled) {
+                voiceController.speak(liveResult.replySpeech)
+            }
+            return
+        }
+
         streamJob?.cancel()
         playJob?.cancel()
 
@@ -401,6 +476,38 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
 
                 if (chunk.isComplete) {
+                    val autoExecutableIntents = setOf(
+                        "HARDWARE_TORCH",
+                        "SET_TIMER",
+                        "SET_ALARM",
+                        "VOLUME_CONTROL",
+                        "OPEN_PANEL",
+                        "OPEN_CAMERA",
+                        "MAPS_ROUTE",
+                        "WEB_SEARCH",
+                    )
+                    val actionToAutoRun = chunk.systemAction?.takeIf {
+                        !it.requiresConfirm &&
+                            !chunk.isSampleCloudNotice &&
+                            chunk.intentTag in autoExecutableIntents
+                    }
+                    if (actionToAutoRun != null) {
+                        val execResult = OnyxSystemActionExecutor.execute(appContext, actionToAutoRun)
+                        _uiState.update { state ->
+                            val updatedTel = if (execResult.newTorchState != null) {
+                                state.telemetry.copy(isTorchOn = execResult.newTorchState)
+                            } else {
+                                OnyxTelemetryProvider.snapshot(appContext, state.telemetry.isTorchOn)
+                            }
+                            state.copy(
+                                telemetry = updatedTel,
+                                statusSnackbar = execResult.message,
+                                // Clear pending action only when launched cleanly so UI doesn't prompt to click Execute again
+                                pendingSystemAction = if (execResult.success) null else state.pendingSystemAction,
+                            )
+                        }
+                    }
+
                     chunk.taughtFact?.let { (topic, fact) ->
                         if (!savedTaughtFact) {
                             savedTaughtFact = true
@@ -418,7 +525,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         safetySeverity = chunk.safetySeverity,
                         dslSteps = steps,
                         reasoningTrace = chunk.reasoningTrace,
-                        systemAction = chunk.systemAction,
+                        systemAction = if (actionToAutoRun != null) null else chunk.systemAction,
                         confirmationToken = chunk.confirmationToken,
                         isSampleCloudNotice = chunk.isSampleCloudNotice,
                     )
@@ -835,8 +942,59 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 isSystemOverlayRunning = OnyxFloatingOverlayService.isRunning.value,
                 hasMicPermission = micOk,
                 hasNotificationPermission = notifOk,
+                isAccessibilityEnabled = AccessibilityHelper.isEnabled(appContext),
             )
         }
+    }
+
+    fun openAccessibilitySettings() {
+        val opened = AccessibilityHelper.openAccessibilitySettings(appContext)
+        if (!opened) {
+            _uiState.update {
+                it.copy(statusSnackbar = "Open Android Settings → Accessibility → Onyx")
+            }
+        }
+    }
+
+    fun toggleScreenNumbersOverlay() {
+        val service = OnyxScreenControlService.instance.value
+        if (service == null || !AccessibilityHelper.isEnabled(appContext)) {
+            _uiState.update {
+                it.copy(statusSnackbar = "Enable Onyx Live Screen Control in Accessibility Settings first.")
+            }
+            return
+        }
+        val next = !OnyxScreenControlService.isNumbersOverlayVisible.value
+        service.setNumbersOverlayVisible(next)
+        _uiState.update {
+            it.copy(
+                isScreenNumbersVisible = next,
+                statusSnackbar = if (next) "Numbered badges shown on screen!" else "Numbered badges hidden.",
+            )
+        }
+    }
+
+    fun runQuickScreenCommand(command: String) {
+        submitPrompt(command)
+    }
+
+    fun saveFormProfile(profile: OnyxFormProfile) {
+        viewModelScope.launch {
+            prefsRepo.setFormProfile(profile)
+            _uiState.update {
+                it.copy(
+                    statusSnackbar = if (profile.hasAnyField()) {
+                        "Saved ${profile.filledCount()} non-sensitive form field(s) locally."
+                    } else {
+                        "Cleared form autofill profile."
+                    }
+                )
+            }
+        }
+    }
+
+    fun clearFormProfile() {
+        saveFormProfile(OnyxFormProfile())
     }
 
     fun toggleSystemOverlay() {
@@ -888,6 +1046,76 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val opened = DefaultAssistantHelper.openAssistantSettings(appContext)
         if (!opened) {
             _uiState.update { it.copy(statusSnackbar = "Open Android Settings → Default Apps → Digital Assistant") }
+        }
+    }
+
+    fun refreshVoskStatus() {
+        val installedLang = VoskModelManager.getInstalledLang(appContext)
+        _uiState.update {
+            it.copy(
+                voskModelInstalled = installedLang != null,
+                voskInstalledLangLabel = installedLang?.let { l -> "${l.label} (${l.sizeLabel})" },
+            )
+        }
+        wakeWordManager.refreshEngineLabel()
+    }
+
+    fun selectVoskModelLang(lang: VoskModelLang) {
+        viewModelScope.launch {
+            prefsRepo.setVoskModelLang(lang.name)
+        }
+    }
+
+    fun downloadVoskModel(lang: VoskModelLang) {
+        if (_uiState.value.isVoskDownloading) return
+        voskDownloadJob?.cancel()
+        voskDownloadJob = viewModelScope.launch {
+            prefsRepo.setVoskModelLang(lang.name)
+            _uiState.update {
+                it.copy(
+                    isVoskDownloading = true,
+                    voskDownloadProgress = 1,
+                    statusSnackbar = "Downloading ${lang.label} Vosk model (${lang.sizeLabel})…",
+                )
+            }
+            val result = VoskModelManager.downloadAndExtract(appContext, lang) { pct ->
+                _uiState.update { it.copy(voskDownloadProgress = pct.coerceIn(0, 100)) }
+            }
+            if (result.isSuccess) {
+                refreshVoskStatus()
+                wakeWordManager.reloadEngine()
+                _uiState.update {
+                    it.copy(
+                        isVoskDownloading = false,
+                        voskDownloadProgress = 100,
+                        statusSnackbar = "Vosk ${lang.label} model ready! Offline listening is now beep-free.",
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isVoskDownloading = false,
+                        voskDownloadProgress = 0,
+                        statusSnackbar = "Vosk download failed: ${result.exceptionOrNull()?.message ?: "check internet"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteVoskModel() {
+        if (_uiState.value.isVoskDownloading) return
+        viewModelScope.launch {
+            wakeWordManager.unloadVoskAndRun {
+                VoskModelManager.deleteModel(appContext)
+            }
+            refreshVoskStatus()
+            _uiState.update {
+                it.copy(
+                    voskDownloadProgress = 0,
+                    statusSnackbar = "Removed Vosk offline model from device.",
+                )
+            }
         }
     }
 

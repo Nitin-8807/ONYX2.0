@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.accessibility.OnyxFormProfile
 import com.example.core.engine.BrainRamProfile
 import com.example.core.model.CompanionPersona
 import com.example.core.model.VisualInkStyle
@@ -32,7 +33,25 @@ data class UserPreferences(
     val wakeWordEnabled: Boolean = false,
     val wakePhrase: String = "hey onyx",
     val floatingChatEnabled: Boolean = true,
-)
+    val voskModelLang: String = "EN_US",
+    val formFullName: String = "",
+    val formEmail: String = "",
+    val formPhone: String = "",
+    val formCity: String = "",
+    val formState: String = "",
+    val formPincode: String = "",
+    val formAddress: String = "",
+) {
+    fun toFormProfile(): OnyxFormProfile = OnyxFormProfile(
+        fullName = formFullName,
+        email = formEmail,
+        phone = formPhone,
+        city = formCity,
+        state = formState,
+        pincode = formPincode,
+        address = formAddress,
+    )
+}
 
 class PreferencesRepository(private val context: Context) {
 
@@ -48,6 +67,14 @@ class PreferencesRepository(private val context: Context) {
         val WAKE_WORD_ENABLED = booleanPreferencesKey("wake_word_enabled")
         val WAKE_PHRASE = stringPreferencesKey("wake_phrase")
         val FLOATING_CHAT_ENABLED = booleanPreferencesKey("floating_chat_enabled")
+        val VOSK_MODEL_LANG = stringPreferencesKey("vosk_model_lang")
+        val FORM_FULL_NAME = stringPreferencesKey("form_full_name")
+        val FORM_EMAIL = stringPreferencesKey("form_email")
+        val FORM_PHONE = stringPreferencesKey("form_phone")
+        val FORM_CITY = stringPreferencesKey("form_city")
+        val FORM_STATE = stringPreferencesKey("form_state")
+        val FORM_PINCODE = stringPreferencesKey("form_pincode")
+        val FORM_ADDRESS = stringPreferencesKey("form_address")
     }
 
     val preferences: Flow<UserPreferences> = context.jarvisDataStore.data.map { prefs ->
@@ -76,6 +103,14 @@ class PreferencesRepository(private val context: Context) {
             wakeWordEnabled = prefs[Keys.WAKE_WORD_ENABLED] ?: false,
             wakePhrase = prefs[Keys.WAKE_PHRASE]?.ifBlank { "hey onyx" } ?: "hey onyx",
             floatingChatEnabled = prefs[Keys.FLOATING_CHAT_ENABLED] ?: true,
+            voskModelLang = prefs[Keys.VOSK_MODEL_LANG]?.ifBlank { "EN_US" } ?: "EN_US",
+            formFullName = prefs[Keys.FORM_FULL_NAME].orEmpty(),
+            formEmail = prefs[Keys.FORM_EMAIL].orEmpty(),
+            formPhone = prefs[Keys.FORM_PHONE].orEmpty(),
+            formCity = prefs[Keys.FORM_CITY].orEmpty(),
+            formState = prefs[Keys.FORM_STATE].orEmpty(),
+            formPincode = prefs[Keys.FORM_PINCODE].orEmpty(),
+            formAddress = prefs[Keys.FORM_ADDRESS].orEmpty(),
         )
     }
 
@@ -122,5 +157,21 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setFloatingChatEnabled(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.FLOATING_CHAT_ENABLED] = enabled }
+    }
+
+    suspend fun setVoskModelLang(langName: String) {
+        context.jarvisDataStore.edit { it[Keys.VOSK_MODEL_LANG] = langName }
+    }
+
+    suspend fun setFormProfile(profile: OnyxFormProfile) {
+        context.jarvisDataStore.edit {
+            it[Keys.FORM_FULL_NAME] = profile.fullName.trim().take(80)
+            it[Keys.FORM_EMAIL] = profile.email.trim().take(100)
+            it[Keys.FORM_PHONE] = profile.phone.trim().take(20)
+            it[Keys.FORM_CITY] = profile.city.trim().take(50)
+            it[Keys.FORM_STATE] = profile.state.trim().take(50)
+            it[Keys.FORM_PINCODE] = profile.pincode.trim().take(12)
+            it[Keys.FORM_ADDRESS] = profile.address.trim().take(180)
+        }
     }
 }

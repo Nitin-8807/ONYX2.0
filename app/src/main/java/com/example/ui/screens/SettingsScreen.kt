@@ -34,12 +34,17 @@ import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.Assistant
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Hearing
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -72,6 +77,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.accessibility.OnyxFormProfile
+import com.example.core.audio.VoskModelLang
 import com.example.core.engine.BrainRamProfile
 import com.example.core.model.CompanionPersona
 import com.example.core.model.VisualInkStyle
@@ -108,6 +115,14 @@ fun SettingsScreen(
     onOpenDefaultAssistantSettings: () -> Unit,
     onToggleSystemOverlay: () -> Unit,
     onGrantAllPermissions: () -> Unit,
+    onSelectVoskModelLang: (VoskModelLang) -> Unit,
+    onDownloadVoskModel: (VoskModelLang) -> Unit,
+    onDeleteVoskModel: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onToggleScreenNumbers: () -> Unit,
+    onRunQuickScreenCommand: (String) -> Unit,
+    onSaveFormProfile: (OnyxFormProfile) -> Unit,
+    onClearFormProfile: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scrollState = rememberScrollState()
@@ -118,11 +133,16 @@ fun SettingsScreen(
     var showClearLogsDialog by remember { mutableStateOf(false) }
     var showClearFactsDialog by remember { mutableStateOf(false) }
     var showRemoveKeyDialog by remember { mutableStateOf(false) }
+    var showDeleteVoskDialog by remember { mutableStateOf(false) }
+    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
+    var showFormProfileDialog by remember { mutableStateOf(false) }
     var newTopic by remember { mutableStateOf("") }
     var newFact by remember { mutableStateOf("") }
     var apiKeyDraft by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
     var wakePhraseDraft by remember(preferences.wakePhrase) { mutableStateOf(preferences.wakePhrase) }
+    val selectedVoskLang = VoskModelLang.fromStored(preferences.voskModelLang)
+    val formProfile = preferences.toFormProfile()
 
     Column(
         modifier = modifier
@@ -273,6 +293,146 @@ fun SettingsScreen(
                 testTag = "settings_floating_chat_switch",
             )
             Spacer(modifier = Modifier.height(10.dp))
+
+            // Offline Vosk Silent Engine (Zero Beep)
+            val voskAccent = if (uiState.voskModelInstalled) EmeraldPulse else SolarAmber
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .border(1.dp, voskAccent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    .padding(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.GraphicEq,
+                            contentDescription = null,
+                            tint = voskAccent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Vosk Offline Engine",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = voskAccent.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = uiState.wakeEngineLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = voskAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (uiState.voskModelInstalled) {
+                        "Installed: ${uiState.voskInstalledLangLabel ?: "Ready"} • Continuous listening is 100% silent & offline (zero beep)."
+                    } else {
+                        "Download once (~40 MB) to stop repeated Android mic beeps completely and listen offline."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    VoskModelLang.entries.forEach { lang ->
+                        FilterChip(
+                            selected = selectedVoskLang == lang,
+                            onClick = { onSelectVoskModelLang(lang) },
+                            enabled = !uiState.isVoskDownloading,
+                            label = {
+                                Text(
+                                    text = "${lang.label} (${lang.sizeLabel})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("vosk_lang_${lang.name.lowercase()}"),
+                        )
+                    }
+                }
+                if (uiState.isVoskDownloading) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { (uiState.voskDownloadProgress / 100f).coerceIn(0.02f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(CircleShape),
+                        color = EmeraldPulse,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Downloading & verifying ${selectedVoskLang.label} model… ${uiState.voskDownloadProgress}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldPulse,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onDownloadVoskModel(selectedVoskLang) },
+                        enabled = !uiState.isVoskDownloading,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_download_vosk_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = when {
+                                uiState.isVoskDownloading -> "Downloading…"
+                                uiState.voskModelInstalled -> "Install ${selectedVoskLang.label}"
+                                else -> "Download (No Beep)"
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                    if (uiState.voskModelInstalled) {
+                        OutlinedButton(
+                            onClick = { showDeleteVoskDialog = true },
+                            enabled = !uiState.isVoskDownloading,
+                            modifier = Modifier.testTag("settings_delete_vosk_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = stringResource(R.string.cd_delete_item),
+                                tint = CoralFlare,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -392,6 +552,178 @@ fun SettingsScreen(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 1c. Live Screen Control (Jarvis / Sky Accessibility)
+        val a11yAccent = if (uiState.isAccessibilityEnabled) EmeraldPulse else SolarAmber
+        SettingsSectionCard(
+            icon = Icons.Outlined.TouchApp,
+            title = "Live Screen Control (Jarvis / Sky)",
+            accent = a11yAccent,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = if (uiState.isAccessibilityEnabled) {
+                        "Active • ${uiState.liveScreenNodeCount} items indexed"
+                    } else {
+                        "Accessibility Service: Off"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = a11yAccent,
+                )
+                if (uiState.isAccessibilityEnabled && uiState.liveScreenPackage.isNotBlank()) {
+                    Text(
+                        text = uiState.liveScreenPackage.substringAfterLast('.'),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Control any app by voice: see numbered badges (#1, #2...), tap buttons by number or Hindi/English name, scroll, type, Back/Home, and read screen live.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { showAccessibilityDisclosure = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_accessibility_button"),
+                ) {
+                    Icon(
+                        imageVector = if (uiState.isAccessibilityEnabled) Icons.Filled.Check else Icons.Outlined.TouchApp,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (uiState.isAccessibilityEnabled) "Enabled ✓" else "Enable Control",
+                        maxLines = 1,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onToggleScreenNumbers,
+                    enabled = uiState.isAccessibilityEnabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_screen_numbers_button"),
+                ) {
+                    Text(
+                        text = if (uiState.isScreenNumbersVisible) "Hide Numbers" else "Show Numbers",
+                        maxLines = 1,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "Read" to "read screen",
+                    "Back" to "back",
+                    "Home" to "home",
+                    "Scroll ↓" to "scroll down",
+                ).forEach { (label, cmd) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onRunQuickScreenCommand(cmd) },
+                        enabled = uiState.isAccessibilityEnabled,
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Voice: \"show numbers\" • \"tap 3\" • \"scroll down\" • \"back\" • \"read screen\" • \"type hello\". Passwords are skipped; Pay/Send/Delete need manual tap.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 1d. Form Autofill Profile & Quick Portals (YouTube, Browser, Aadhaar, DigiLocker)
+        SettingsSectionCard(
+            icon = Icons.Outlined.Public,
+            title = "Form Profile & Quick Portals",
+            accent = if (formProfile.hasAnyField()) EmeraldPulse else MaterialTheme.colorScheme.primary,
+        ) {
+            Text(
+                text = if (formProfile.hasAnyField()) {
+                    "Saved locally: ${formProfile.filledCount()} non-sensitive field(s) ready for \"fill form\" / \"form bharo\"."
+                } else {
+                    "Save basic details (Name, Email, Phone, Address) for safe voice form filling. Aadhaar/PAN/OTP/passwords are NEVER saved."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { showFormProfileDialog = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_edit_form_profile_button"),
+                ) {
+                    Text(if (formProfile.hasAnyField()) "Edit Form Profile" else "Add Form Profile", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { onRunQuickScreenCommand("fill form") },
+                    enabled = uiState.isAccessibilityEnabled && formProfile.hasAnyField(),
+                    modifier = Modifier.testTag("settings_fill_form_button"),
+                ) {
+                    Text("Fill Now", maxLines = 1)
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Quick Voice Launchers",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "YouTube" to "open youtube",
+                    "Browser" to "open browser",
+                    "myAadhaar" to "aadhaar download",
+                    "DigiLocker" to "open digilocker",
+                ).forEach { (label, cmd) ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onRunQuickScreenCommand(cmd) },
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Try: \"play lo-fi on youtube\" • \"skip ad\" • \"pause\" • \"open amazon.in\" • \"aadhaar download\" (official UIDAI HTTPS only; enter Aadhaar/CAPTCHA/OTP manually).",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
@@ -796,6 +1128,112 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showRemoveKeyDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showDeleteVoskDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteVoskDialog = false },
+            title = { Text("Remove Vosk offline model?") },
+            text = { Text("This frees ~40 MB of app storage. Wake Word will fall back to Android speech recognition until you download it again.") },
+            confirmButton = {
+                TextButton(onClick = { onDeleteVoskModel(); showDeleteVoskDialog = false }) { Text("Remove") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteVoskDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showAccessibilityDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityDisclosure = false },
+            title = { Text("Enable Live Screen Control") },
+            text = {
+                Text(
+                    "Onyx uses Android's Accessibility Service only when you trigger a live screen command:\n\n" +
+                        "• Reads visible button labels & positions to draw numbered badges and summarize the screen.\n" +
+                        "• Performs taps, scrolls, text entry, and Back/Home/Recents when you ask.\n" +
+                        "• Password fields are always skipped and never read or saved.\n" +
+                        "• Sensitive buttons (Pay, Send, Delete, Transfer) are never auto-tapped."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAccessibilityDisclosure = false
+                        onOpenAccessibilitySettings()
+                    }
+                ) { Text("Open Accessibility") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAccessibilityDisclosure = false }) { Text("Cancel") }
+            },
+        )
+    }
+
+    if (showFormProfileDialog) {
+        var nameDraft by remember(formProfile) { mutableStateOf(formProfile.fullName) }
+        var emailDraft by remember(formProfile) { mutableStateOf(formProfile.email) }
+        var phoneDraft by remember(formProfile) { mutableStateOf(formProfile.phone) }
+        var cityDraft by remember(formProfile) { mutableStateOf(formProfile.city) }
+        var stateDraft by remember(formProfile) { mutableStateOf(formProfile.state) }
+        var pinDraft by remember(formProfile) { mutableStateOf(formProfile.pincode) }
+        var addressDraft by remember(formProfile) { mutableStateOf(formProfile.address) }
+
+        AlertDialog(
+            onDismissRequest = { showFormProfileDialog = false },
+            title = { Text("Non-Sensitive Form Profile") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Stored only on this device for \"fill form\". Do NOT enter Aadhaar, PAN, OTP, password, or bank/card details here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SolarAmber,
+                    )
+                    OutlinedTextField(value = nameDraft, onValueChange = { nameDraft = it }, label = { Text("Full Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = emailDraft, onValueChange = { emailDraft = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = phoneDraft, onValueChange = { phoneDraft = it }, label = { Text("Phone / Mobile") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = cityDraft, onValueChange = { cityDraft = it }, label = { Text("City") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = stateDraft, onValueChange = { stateDraft = it }, label = { Text("State") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = pinDraft, onValueChange = { pinDraft = it }, label = { Text("Pincode") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = addressDraft, onValueChange = { addressDraft = it }, label = { Text("Address") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onSaveFormProfile(
+                            OnyxFormProfile(
+                                fullName = nameDraft,
+                                email = emailDraft,
+                                phone = phoneDraft,
+                                city = cityDraft,
+                                state = stateDraft,
+                                pincode = pinDraft,
+                                address = addressDraft,
+                            )
+                        )
+                        showFormProfileDialog = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                Row {
+                    if (formProfile.hasAnyField()) {
+                        TextButton(
+                            onClick = {
+                                onClearFormProfile()
+                                showFormProfileDialog = false
+                            }
+                        ) { Text("Clear", color = CoralFlare) }
+                    }
+                    TextButton(onClick = { showFormProfileDialog = false }) { Text("Cancel") }
+                }
             },
         )
     }

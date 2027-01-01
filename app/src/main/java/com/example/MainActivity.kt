@@ -488,6 +488,14 @@ private fun OnyxRoot(
                                 onOpenDefaultAssistantSettings = viewModel::openDefaultAssistantSettings,
                                 onToggleSystemOverlay = onToggleSystemOverlay,
                                 onGrantAllPermissions = onGrantAllPermissions,
+                                onSelectVoskModelLang = viewModel::selectVoskModelLang,
+                                onDownloadVoskModel = viewModel::downloadVoskModel,
+                                onDeleteVoskModel = viewModel::deleteVoskModel,
+                                onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                                onToggleScreenNumbers = viewModel::toggleScreenNumbersOverlay,
+                                onRunQuickScreenCommand = viewModel::runQuickScreenCommand,
+                                onSaveFormProfile = viewModel::saveFormProfile,
+                                onClearFormProfile = viewModel::clearFormProfile,
                             )
                         }
                     }

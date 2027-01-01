@@ -32,4 +32,6 @@
     <string name="cd_wake_onyx">Wake Onyx active session</string>
     <string name="cd_sleep_onyx">Put Onyx to sleep</string>
     <string name="cd_minimize_floating_chat">Minimize floating 3D chat box</string>
+    <string name="accessibility_service_summary">Voice-triggered live screen reading, numbered badges, tap, and scroll control.</string>
+    <string name="accessibility_service_description">Onyx uses Accessibility only when you ask to see numbered badges, read the current screen, scroll, navigate (Back/Home/Recents), type text, or tap a visible button by voice. Password fields are skipped and never read or saved, and sensitive buttons (Pay, Send, Delete) require your manual confirmation.</string>
 </resources>

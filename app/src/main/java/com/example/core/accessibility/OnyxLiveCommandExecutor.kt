@@ -1,0 +1,444 @@
+package com.example.core.accessibility
+
+import android.content.Context
+import android.view.KeyEvent
+
+data class LiveCommandResult(
+    val handled: Boolean,
+    val replySpeech: String,
+    val intentTag: String,
+    val needsAccessibility: Boolean = false,
+    val blockedSensitive: Boolean = false,
+)
+
+/**
+ * Parses and executes real-time live screen control commands in English, Hindi, and Hinglish:
+ * - Jarvis / Sky live screen actions (numbered badges, tap, scroll, back/home, screenshot, read)
+ * - Safe non-sensitive form autofill & field-by-field voice entry
+ * - YouTube app/search & media playback controls (play/pause/next/prev/skip ad/like/fullscreen)
+ * - Official Aadhaar (myAadhaar), DigiLocker, Parivahan, IRCTC, UMANG & HTTPS browser navigation
+ */
+object OnyxLiveCommandExecutor {
+
+    private val numberWords = mapOf(
+        "one" to 1, "ek" to 1, "first" to 1, "एक" to 1,
+        "two" to 2, "do" to 2, "second" to 2, "दो" to 2,
+        "three" to 3, "teen" to 3, "third" to 3, "तीन" to 3,
+        "four" to 4, "char" to 4, "chaar" to 4, "चार" to 4,
+        "five" to 5, "paanch" to 5, "panch" to 5, "पांच" to 5, "पाँच" to 5,
+        "six" to 6, "chhe" to 6, "che" to 6, "छह" to 6,
+        "seven" to 7, "saat" to 7, "सात" to 7,
+        "eight" to 8, "aath" to 8, "आठ" to 8,
+        "nine" to 9, "nau" to 9, "नौ" to 9,
+        "ten" to 10, "das" to 10, "दस" to 10,
+    )
+
+    fun tryExecute(
+        context: Context,
+        rawPrompt: String,
+        formProfile: OnyxFormProfile = OnyxFormProfile(),
+    ): LiveCommandResult {
+        val cleaned = normalizeDigits(rawPrompt.trim())
+        val lower = cleaned.lowercase().trim(' ', '.', '!', '?', ',')
+
+        // ---- 0. Direct Intent Actions (work even WITHOUT AccessibilityService!) ----
+
+        // 0a. Official Aadhaar Download Portal (never collects/stores Aadhaar/OTP/CAPTCHA)
+        if (listOf(
+                "aadhaar download", "aadhar download", "download aadhaar", "download aadhar",
+                "eaadhaar", "e-aadhaar", "myaadhaar", "uidai", "आधार डाउनलोड", "आधार कार्ड डाउनलोड",
+            ).any { it in lower }
+        ) {
+            val ok = OnyxWebAndMediaActions.openOfficialAadhaarPortal(context)
+            return LiveCommandResult(
+                handled = true,
+                replySpeech = if (ok) {
+                    "Opened official myAadhaar portal (myaadhaar.uidai.gov.in). Tap \"Download Aadhaar\", then enter your Aadhaar/VID, CAPTCHA, and OTP manually — Onyx never reads or saves them."
+                } else {
+                    "Could not open browser for myAadhaar portal."
+                },
+                intentTag = "OFFICIAL_AADHAAR_PORTAL",
+            )
+        }
+
+        // 0b. Other official portals & quick websites
+        val portalMap = listOf(
+            listOf("digilocker", "digi locker", "डिजीलॉकर") to (OnyxWebAndMediaActions.OFFICIAL_DIGILOCKER_URL to "DigiLocker"),
+            listOf("parivahan", "driving licence", "rc download", "परिवहन") to (OnyxWebAndMediaActions.OFFICIAL_PARIVAHAN_URL to "Parivahan"),
+            listOf("irctc", "train ticket", "रेल टिकट") to (OnyxWebAndMediaActions.OFFICIAL_IRCTC_URL to "IRCTC"),
+            listOf("umang", "उमंग") to (OnyxWebAndMediaActions.OFFICIAL_UMANG_URL to "UMANG"),
+        )
+        for ((keys, target) in portalMap) {
+            if (keys.any { it in lower }) {
+                val ok = OnyxWebAndMediaActions.openHttpsUrl(context, target.first)
+                return LiveCommandResult(
+                    handled = true,
+                    replySpeech = if (ok) "Opened official ${target.second} portal in your browser." else "Could not open ${target.second}.",
+                    intentTag = "OPEN_OFFICIAL_PORTAL",
+                )
+            }
+        }
+
+        // 0c. YouTube open / search & universal media playback keys
+        val ytPlayMatch = Regex("^(?:play|chalao|sunao)\\s+(.+?)\\s+(?:on youtube|youtube par|youtube pe|in youtube)$", RegexOption.IGNORE_CASE).find(cleaned)
+            ?: Regex("^(?:youtube\\s+(?:search|play|par|pe|mein)|search\\s+youtube\\s+(?:for)?)\\s+(.+)$", RegexOption.IGNORE_CASE).find(cleaned)
+        if (ytPlayMatch != null) {
+            val query = ytPlayMatch.groupValues[1]
+                .replace(Regex("(?i)\\s+(?:chalao|play karo|search karo|dikhao)$"), "")
+                .trim()
+            if (query.isNotBlank()) {
+                val ok = OnyxWebAndMediaActions.searchYouTube(context, query)
+                return LiveCommandResult(
+                    handled = true,
+                    replySpeech = if (ok) "Searching \"$query\" on YouTube." else "Could not open YouTube.",
+                    intentTag = "YOUTUBE_SEARCH",
+                )
+            }
+        }
+        if (lower in setOf("open youtube", "youtube", "youtube kholo", "yt kholo", "यूट्यूब खोलो", "launch youtube")) {
+            val ok = OnyxWebAndMediaActions.openYouTube(context)
+            return LiveCommandResult(
+                handled = true,
+                replySpeech = if (ok) "Opened YouTube." else "Could not open YouTube.",
+                intentTag = "YOUTUBE_OPEN",
+            )
+        }
+        if (lower in setOf("pause", "pause video", "video pause", "youtube pause", "pause music", "roko", "रोको")) {
+            val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PAUSE)
+            return LiveCommandResult(true, if (ok) "Paused playback." else "Media pause unavailable.", "MEDIA_PAUSE")
+        }
+        if (lower in setOf("resume", "resume video", "play video", "youtube play", "resume music", "chalu karo")) {
+            val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY)
+            return LiveCommandResult(true, if (ok) "Resumed playback." else "Media play unavailable.", "MEDIA_PLAY")
+        }
+        if (lower in setOf("play pause", "toggle play", "play/pause")) {
+            val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            return LiveCommandResult(true, if (ok) "Toggled play/pause." else "Media toggle unavailable.", "MEDIA_PLAY_PAUSE")
+        }
+        if (lower in setOf("next video", "next song", "next track", "agla video", "अगला वीडियो")) {
+            val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
+            return LiveCommandResult(true, if (ok) "Skipped to next." else "Next track unavailable.", "MEDIA_NEXT")
+        }
+        if (lower in setOf("previous video", "previous song", "prev video", "pichla video", "पिछला वीडियो")) {
+            val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            return LiveCommandResult(true, if (ok) "Went to previous." else "Previous track unavailable.", "MEDIA_PREV")
+        }
+
+        // 0d. Web Browser open & safe HTTPS website navigation
+        if (lower in setOf("open browser", "open chrome", "browser kholo", "chrome kholo", "ब्राउज़र खोलो")) {
+            val ok = OnyxWebAndMediaActions.openBrowser(context)
+            return LiveCommandResult(true, if (ok) "Opened browser." else "Could not open browser.", "BROWSER_OPEN")
+        }
+        val siteMatch = Regex("^(?:open website|open site|go to|visit|browse to|open)\\s+([a-zA-Z0-9][a-zA-Z0-9.\\-]{1,80}(?:/\\S*)?)$", RegexOption.IGNORE_CASE).find(cleaned)
+        if (siteMatch != null) {
+            val candidate = siteMatch.groupValues[1].trim()
+            val openedHost = OnyxWebAndMediaActions.openWebsiteSafely(context, candidate)
+            if (openedHost != null) {
+                return LiveCommandResult(
+                    handled = true,
+                    replySpeech = "Opened https://$openedHost in your browser.",
+                    intentTag = "BROWSER_NAVIGATE",
+                )
+            }
+        }
+
+        // ---- 1. Accessibility-Backed Live Screen Commands ----
+        val matchedIntent = detectScreenIntent(cleaned, lower) ?: return LiveCommandResult(
+            handled = false,
+            replySpeech = "",
+            intentTag = "",
+        )
+
+        val service = OnyxScreenControlService.instance.value
+        if (service == null || !AccessibilityHelper.isEnabled(context)) {
+            return LiveCommandResult(
+                handled = true,
+                replySpeech = "Enable Onyx Live Screen Control in Settings → Live Screen Control to control buttons, forms, and tabs on screen.",
+                intentTag = "LIVE_ACCESSIBILITY_OFF",
+                needsAccessibility = true,
+            )
+        }
+
+        return when (matchedIntent) {
+            is ParsedScreenCmd.FillForm -> {
+                val res = service.fillVisibleForm(formProfile)
+                LiveCommandResult(true, res.message, "LIVE_FILL_FORM", blockedSensitive = res.skippedSensitiveCount > 0)
+            }
+
+            is ParsedScreenCmd.FillField -> {
+                val res = service.fillSingleFieldByLabel(matchedIntent.fieldLabel, matchedIntent.value)
+                LiveCommandResult(
+                    handled = true,
+                    replySpeech = res.message,
+                    intentTag = if (res.blockedSensitive) "LIVE_SAFETY_BLOCK" else "LIVE_FILL_FIELD",
+                    blockedSensitive = res.blockedSensitive,
+                )
+            }
+
+            is ParsedScreenCmd.ShowNumbers -> {
+                service.setNumbersOverlayVisible(true)
+                val count = service.scanCurrentScreen(force = true).count { it.isClickable || it.isEditable }
+                LiveCommandResult(
+                    handled = true,
+                    replySpeech = if (count > 0) {
+                        "Showing $count numbered badges on screen. Say \"tap\" with a number."
+                    } else {
+                        "Numbers overlay ON, no clickable items detected right now."
+                    },
+                    intentTag = "LIVE_SHOW_NUMBERS",
+                )
+            }
+
+            is ParsedScreenCmd.HideNumbers -> {
+                service.setNumbersOverlayVisible(false)
+                LiveCommandResult(true, "Hidden screen number badges.", "LIVE_HIDE_NUMBERS")
+            }
+
+            is ParsedScreenCmd.ReadScreen -> {
+                LiveCommandResult(true, service.summarizeCurrentScreen(), "LIVE_READ_SCREEN")
+            }
+
+            is ParsedScreenCmd.GoBack -> {
+                LiveCommandResult(true, if (service.goBack()) "Went back." else "Back action unavailable.", "LIVE_BACK")
+            }
+
+            is ParsedScreenCmd.GoHome -> {
+                LiveCommandResult(true, if (service.goHome()) "Going home." else "Home action unavailable.", "LIVE_HOME")
+            }
+
+            is ParsedScreenCmd.Recents -> {
+                LiveCommandResult(true, if (service.openRecents()) "Opened recent apps." else "Recents unavailable.", "LIVE_RECENTS")
+            }
+
+            is ParsedScreenCmd.Notifications -> {
+                LiveCommandResult(true, if (service.openNotifications()) "Opened notifications." else "Could not open notifications.", "LIVE_NOTIFICATIONS")
+            }
+
+            is ParsedScreenCmd.QuickSettings -> {
+                LiveCommandResult(true, if (service.openQuickSettings()) "Opened quick settings." else "Could not open quick settings.", "LIVE_QUICK_SETTINGS")
+            }
+
+            is ParsedScreenCmd.Screenshot -> {
+                LiveCommandResult(
+                    true,
+                    if (service.takeScreenshotAction()) "Screenshot captured." else "Screenshot requires Android 9 or newer.",
+                    "LIVE_SCREENSHOT",
+                )
+            }
+
+            is ParsedScreenCmd.ScrollDown -> {
+                LiveCommandResult(true, if (service.scrollDown()) "Scrolled down." else "Couldn't scroll down here.", "LIVE_SCROLL_DOWN")
+            }
+
+            is ParsedScreenCmd.ScrollUp -> {
+                LiveCommandResult(true, if (service.scrollUp()) "Scrolled up." else "Couldn't scroll up here.", "LIVE_SCROLL_UP")
+            }
+
+            is ParsedScreenCmd.SwipeLeft -> {
+                LiveCommandResult(true, if (service.swipeLeft()) "Swiped left." else "Couldn't swipe left.", "LIVE_SWIPE_LEFT")
+            }
+
+            is ParsedScreenCmd.SwipeRight -> {
+                LiveCommandResult(true, if (service.swipeRight()) "Swiped right." else "Couldn't swipe right.", "LIVE_SWIPE_RIGHT")
+            }
+
+            is ParsedScreenCmd.TapNumber -> {
+                val res = service.tapByNumber(matchedIntent.number)
+                LiveCommandResult(
+                    handled = true,
+                    replySpeech = res.message,
+                    intentTag = if (res.blockedSensitive) "LIVE_SAFETY_BLOCK" else "LIVE_TAP_NUMBER",
+                    blockedSensitive = res.blockedSensitive,
+                )
+            }
+
+            is ParsedScreenCmd.TapText -> {
+                val res = service.tapByText(matchedIntent.query)
+                LiveCommandResult(
+                    handled = true,
+                    replySpeech = res.message,
+                    intentTag = if (res.blockedSensitive) "LIVE_SAFETY_BLOCK" else "LIVE_TAP_TEXT",
+                    blockedSensitive = res.blockedSensitive,
+                )
+            }
+
+            is ParsedScreenCmd.TypeText -> {
+                val res = service.typeTextIntoFocusedOrVisibleInput(matchedIntent.text)
+                LiveCommandResult(
+                    handled = true,
+                    replySpeech = res.message,
+                    intentTag = if (res.blockedSensitive) "LIVE_SAFETY_BLOCK" else "LIVE_TYPE_TEXT",
+                    blockedSensitive = res.blockedSensitive,
+                )
+            }
+        }
+    }
+
+    private sealed class ParsedScreenCmd {
+        data object FillForm : ParsedScreenCmd()
+        data class FillField(val fieldLabel: String, val value: String) : ParsedScreenCmd()
+        data object ShowNumbers : ParsedScreenCmd()
+        data object HideNumbers : ParsedScreenCmd()
+        data object ReadScreen : ParsedScreenCmd()
+        data object GoBack : ParsedScreenCmd()
+        data object GoHome : ParsedScreenCmd()
+        data object Recents : ParsedScreenCmd()
+        data object Notifications : ParsedScreenCmd()
+        data object QuickSettings : ParsedScreenCmd()
+        data object Screenshot : ParsedScreenCmd()
+        data object ScrollDown : ParsedScreenCmd()
+        data object ScrollUp : ParsedScreenCmd()
+        data object SwipeLeft : ParsedScreenCmd()
+        data object SwipeRight : ParsedScreenCmd()
+        data class TapNumber(val number: Int) : ParsedScreenCmd()
+        data class TapText(val query: String) : ParsedScreenCmd()
+        data class TypeText(val text: String) : ParsedScreenCmd()
+    }
+
+    private fun detectScreenIntent(cleaned: String, lower: String): ParsedScreenCmd? {
+        // 1. Safe Form Autofill
+        if (listOf("fill form", "auto fill", "autofill", "form bharo", "form fill", "फॉर्म भरो").any { it in lower }) {
+            return ParsedScreenCmd.FillForm
+        }
+        val fillFieldRegex = Regex("^(?:fill|enter|bharo)\\s+(name|full name|email|phone|mobile|city|state|pincode|pin code|zip|address)\\s+(?:as\\s+|with\\s+)?(.+)$", RegexOption.IGNORE_CASE)
+        fillFieldRegex.find(cleaned)?.let { match ->
+            return ParsedScreenCmd.FillField(match.groupValues[1].trim(), match.groupValues[2].trim())
+        }
+
+        // 2. YouTube & Browser on-screen controls mapped to real live taps
+        if (listOf("skip ad", "skip ads", "ad skip", "ऐड स्किप").any { it in lower }) {
+            return ParsedScreenCmd.TapText("Skip")
+        }
+        if (lower in setOf("like video", "like this video", "video like")) {
+            return ParsedScreenCmd.TapText("Like")
+        }
+        if (lower in setOf("fullscreen", "full screen", "enter fullscreen")) {
+            return ParsedScreenCmd.TapText("Enter fullscreen")
+        }
+        if (lower in setOf("refresh", "refresh page", "reload", "reload page")) {
+            return ParsedScreenCmd.TapText("Refresh")
+        }
+        if (lower in setOf("new tab", "open new tab")) {
+            return ParsedScreenCmd.TapText("New tab")
+        }
+
+        // 3. Visual Number Badges
+        if (listOf(
+                "show numbers", "show number", "number dikhao", "numbers dikhao",
+                "show badges", "show overlay numbers", "numbers on", "नंबर दिखाओ",
+                "overlay numbers",
+            ).any { it in lower }
+        ) {
+            return ParsedScreenCmd.ShowNumbers
+        }
+        if (listOf(
+                "hide numbers", "hide number", "number hatao", "numbers hatao",
+                "clear numbers", "remove numbers", "hide badges", "numbers off",
+                "नंबर हटाओ",
+            ).any { it in lower }
+        ) {
+            return ParsedScreenCmd.HideNumbers
+        }
+
+        // 4. Read Screen
+        if (listOf(
+                "read screen", "read page", "scan screen", "what's on screen", "whats on screen",
+                "what is on screen", "describe screen", "screen padho", "screen dekho",
+                "screen batao", "स्क्रीन पढ़ो", "स्क्रीन देखो", "read this screen",
+            ).any { it in lower }
+        ) {
+            return ParsedScreenCmd.ReadScreen
+        }
+
+        // 5. Global Navigation
+        if (lower in setOf("back", "go back", "browser back", "piche", "peeche", "piche jao", "peeche jao", "बैक", "पीछे", "पीछे जाओ")) {
+            return ParsedScreenCmd.GoBack
+        }
+        if (lower in setOf("home", "go home", "home screen", "होम", "होम स्क्रीन")) {
+            return ParsedScreenCmd.GoHome
+        }
+        if (lower in setOf("recents", "recent apps", "show recents", "app switcher", "रीसेंट")) {
+            return ParsedScreenCmd.Recents
+        }
+        if (lower in setOf("notifications", "open notifications", "show notifications", "notification shade", "नोटिफिकेशन")) {
+            return ParsedScreenCmd.Notifications
+        }
+        if (lower in setOf("quick settings", "control center", "open quick settings")) {
+            return ParsedScreenCmd.QuickSettings
+        }
+        if (listOf("take screenshot", "take a screenshot", "screenshot lo", "स्क्रीनशॉट").any { it in lower } || lower == "screenshot") {
+            return ParsedScreenCmd.Screenshot
+        }
+
+        // 6. Scroll & Swipe
+        if (listOf("scroll down", "niche scroll", "neeche scroll", "scroll niche", "scroll neeche", "swipe up", "नीचे स्क्रॉल", "स्क्रॉल डाउन").any { it in lower } ||
+            lower in setOf("niche", "neeche", "down")
+        ) {
+            return ParsedScreenCmd.ScrollDown
+        }
+        if (listOf("scroll up", "upar scroll", "scroll upar", "swipe down", "ऊपर स्क्रॉल", "स्क्रॉल अप").any { it in lower } ||
+            lower in setOf("upar", "up")
+        ) {
+            return ParsedScreenCmd.ScrollUp
+        }
+        if (listOf("swipe left", "scroll left", "left swipe", "बाएं स्वाइप").any { it in lower }) {
+            return ParsedScreenCmd.SwipeLeft
+        }
+        if (listOf("swipe right", "scroll right", "right swipe", "दाएं स्वाइप").any { it in lower }) {
+            return ParsedScreenCmd.SwipeRight
+        }
+
+        // 7. Type / Write text
+        val typeRegex = Regex("^(?:type|write|enter text|likho|टाइप|लिखो)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        typeRegex.find(cleaned)?.let { match ->
+            val payload = match.groupValues[1].trim()
+            if (payload.isNotBlank()) return ParsedScreenCmd.TypeText(payload)
+        }
+
+        // 8. Tap by Number
+        val numPrefixRegex = Regex("^(?:tap|click|press|select|open|number|hit|dabao|टैप|क्लिक|दबाओ)\\s+(?:number\\s+)?#?(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|char|chaar|paanch|panch|chhe|che|saat|aath|nau|das|एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस)$", RegexOption.IGNORE_CASE)
+        numPrefixRegex.find(cleaned)?.let { match ->
+            val token = match.groupValues[1].lowercase()
+            val num = token.toIntOrNull() ?: numberWords[token]
+            if (num != null && num in 1..60) {
+                return ParsedScreenCmd.TapNumber(num)
+            }
+        }
+        val numSuffixRegex = Regex("^#?(\\d+)\\s+(?:dabao|tap|click|par click|pe click|दबाओ|टैप)$", RegexOption.IGNORE_CASE)
+        numSuffixRegex.find(cleaned)?.let { match ->
+            val num = match.groupValues[1].toIntOrNull()
+            if (num != null && num in 1..60) {
+                return ParsedScreenCmd.TapNumber(num)
+            }
+        }
+
+        // 9. Tap by Visible Text (cross-script matched!)
+        val tapTextPrefix = Regex("^(?:tap|click|press|tap on|click on|टैप|क्लिक)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        tapTextPrefix.find(cleaned)?.let { match ->
+            val target = match.groupValues[1].trim()
+            if (target.isNotBlank() && target.length <= 48) {
+                return ParsedScreenCmd.TapText(target)
+            }
+        }
+        val tapTextSuffix = Regex("^(.+?)\\s+(?:dabao|pe click|par click|tap karo|click karo|दबाओ|पर क्लिक)$", RegexOption.IGNORE_CASE)
+        tapTextSuffix.find(cleaned)?.let { match ->
+            val target = match.groupValues[1].trim()
+            if (target.isNotBlank() && target.length <= 48) {
+                return ParsedScreenCmd.TapText(target)
+            }
+        }
+
+        return null
+    }
+
+    private fun normalizeDigits(input: String): String {
+        val sb = StringBuilder(input.length)
+        for (ch in input) {
+            when (ch) {
+                in '०'..'९' -> sb.append(('0'.code + (ch.code - '०'.code)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+}
