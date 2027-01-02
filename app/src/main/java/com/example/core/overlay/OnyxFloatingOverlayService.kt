@@ -3,6 +3,7 @@ package com.example.core.overlay
 import android.Manifest
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,6 +12,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -21,7 +24,10 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
@@ -72,8 +78,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * System-wide floating 3D Onyx Orb + Expandable Live Chat Box displayed over ANY app.
@@ -109,10 +117,20 @@ class OnyxFloatingOverlayService : Service() {
     private var proactiveTextView: TextView? = null
     private var proactiveActionView: TextView? = null
     private var currentProactiveHint: OnyxProactiveHint? = null
+    private var orbToastView: TextView? = null
+    private var orbToastParams: WindowManager.LayoutParams? = null
+    private val hideToastRunnable = Runnable { hideOrbPill() }
 
     private var wakeWordManager: OnyxWakeWordManager? = null
     private var voiceController: VoiceController? = null
+    private var triggerEngine: OnyxProactiveTriggerEngine? = null
     private var isLiveVoiceOn = false
+    private var explicitlyStopped = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastOrbTapMs = 0L
+    private val singleTapVoiceRunnable = Runnable {
+        toggleOverlayLiveVoice()
+    }
 
     private var isExpanded = false
     private var accentColorInt: Int = Color.parseColor("#00E5FF")
@@ -127,7 +145,33 @@ class OnyxFloatingOverlayService : Service() {
         aiRepository = HybridOnyxAiRepository(SecureKeyStore(this))
 
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification())
+        startForegroundSafely()
+        triggerEngine = OnyxProactiveTriggerEngine(
+            context = applicationContext,
+            onAlert = { msg, shouldSpeak ->
+                mainHandler.post {
+                    statusTextView?.text = msg
+                    if (isExpanded) {
+                        appendBubble(msg, isUser = false)
+                    }
+                    orbCanvasView?.setOrbVisualState(OnyxOrbState.HINT)
+                    if (!isExpanded) {
+                        showOrbPill(msg, accentHex = "#FFC107", durationMs = 4_200L) {
+                            expandChatBox()
+                        }
+                    }
+                    if (shouldSpeak) {
+                        serviceScope.launch {
+                            val prefs = prefsRepo.preferences.first()
+                            if (prefs.ttsEnabled) {
+                                ensureOverlayVoiceReady()
+                                voiceController?.speak(msg)
+                            }
+                        }
+                    }
+                }
+            },
+        ).also { it.start() }
         serviceScope.launch {
             VoiceMicCoordinator.owner.collect { owner ->
                 if (owner == MicOwner.MAIN_APP && isLiveVoiceOn) {
@@ -153,6 +197,18 @@ class OnyxFloatingOverlayService : Service() {
                 currentProactiveHint = hint
                 updateProactiveBanner(hint)
                 orbCanvasView?.setHintPulse(hint != null && !hint.isSafetyNotice)
+                if (hint != null && !isExpanded && !hint.isSafetyNotice) {
+                    val label = if (!hint.actionLabel.isNullOrBlank()) "${hint.actionLabel} • ${hint.message.take(28)}" else hint.message.take(36)
+                    showOrbPill(label, accentHex = "#2EE59D", durationMs = 4_800L) {
+                        val cmd = hint.command
+                        if (!cmd.isNullOrBlank()) {
+                            OnyxScreenControlService.dismissProactiveHint()
+                            sendOverlayPrompt(cmd)
+                        } else {
+                            expandChatBox()
+                        }
+                    }
+                }
             }
         }
     }
@@ -202,9 +258,42 @@ class OnyxFloatingOverlayService : Service() {
         }
     }
 
+    private fun startForegroundSafely() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val hasMic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            val fgsType = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            val started = runCatching {
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+                true
+            }.getOrDefault(false)
+            if (!started) {
+                runCatching {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                }
+            }
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        explicitlyStopped = false
         when (intent?.action) {
             ACTION_STOP -> {
+                explicitlyStopped = true
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -214,19 +303,78 @@ class OnyxFloatingOverlayService : Service() {
             }
             else -> {
                 if (!Settings.canDrawOverlays(this)) {
+                    explicitlyStopped = true
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 ensureOrbAttached()
+                maybeStartBackgroundWakeWord()
             }
         }
         _isRunning.value = true
         return START_STICKY
     }
 
+    private fun maybeStartBackgroundWakeWord() {
+        serviceScope.launch {
+            val prefs = prefsRepo.preferences.first()
+            val hasMic = ContextCompat.checkSelfPermission(
+                this@OnyxFloatingOverlayService,
+                Manifest.permission.RECORD_AUDIO,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (prefs.wakeWordEnabled && hasMic && VoiceMicCoordinator.owner.value != MicOwner.MAIN_APP) {
+                VoiceMicCoordinator.claim(MicOwner.FLOATING_OVERLAY)
+                ensureOverlayVoiceReady()
+                wakeWordManager?.setWakePhrase(prefs.wakePhrase)
+                wakeWordManager?.startLoop()
+            }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        if (explicitlyStopped || !Settings.canDrawOverlays(this)) return
+        // Schedule gentle restart so swiping Onyx from Recents keeps the always-on orb alive
+        serviceScope.launch {
+            val keepOn = runCatching { prefsRepo.preferences.first().systemOverlayAutoStart }.getOrDefault(true)
+            if (!keepOn || explicitlyStopped) return@launch
+            val restartIntent = Intent(applicationContext, OnyxFloatingOverlayService::class.java).apply {
+                action = ACTION_START
+            }
+            val pi = PendingIntent.getService(
+                applicationContext,
+                4209,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            am?.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 1_200L, pi)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val container = orbView ?: return
+        val params = orbParams ?: return
+        val density = resources.displayMetrics.density
+        val orbSize = (45 * density).toInt()
+        val margin = (8 * density).toInt()
+        val maxX = (resources.displayMetrics.widthPixels - orbSize - margin).coerceAtLeast(margin)
+        val maxY = (resources.displayMetrics.heightPixels - orbSize - (48 * density).toInt()).coerceAtLeast((28 * density).toInt())
+        val mid = resources.displayMetrics.widthPixels / 2
+        params.x = if (params.x + orbSize / 2 < mid) margin else maxX
+        params.y = params.y.coerceIn((28 * density).toInt(), maxY)
+        runCatching { windowManager.updateViewLayout(container, params) }
+        hideOrbPill()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         _isRunning.value = false
+        mainHandler.removeCallbacksAndMessages(null)
+        hideOrbPill()
+        triggerEngine?.stop()
+        triggerEngine = null
         streamJob?.cancel()
         VoiceMicCoordinator.release(MicOwner.FLOATING_OVERLAY)
         wakeWordManager?.release()
@@ -237,14 +385,20 @@ class OnyxFloatingOverlayService : Service() {
         miniOrbCanvasView?.stopAnimation()
         removeViewSafely(chatPanel)
         removeViewSafely(orbView)
+        removeViewSafely(orbToastView)
         chatPanel = null
         orbView = null
+        orbToastView = null
         serviceScope.cancel()
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun ensureOrbAttached() {
-        if (orbView != null) return
+        if (orbView != null && orbView?.isAttachedToWindow == true) return
+        if (orbView != null) {
+            removeViewSafely(orbView)
+            orbView = null
+        }
 
         val density = resources.displayMetrics.density
         fun dp(v: Int): Int = (v * density).toInt()
@@ -263,7 +417,7 @@ class OnyxFloatingOverlayService : Service() {
             orbSize,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -286,6 +440,7 @@ class OnyxFloatingOverlayService : Service() {
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
+        var downTimeMs = 0L
         var dragged = false
 
         container.setOnTouchListener { _, event ->
@@ -295,6 +450,7 @@ class OnyxFloatingOverlayService : Service() {
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
+                    downTimeMs = System.currentTimeMillis()
                     dragged = false
                     true
                 }
@@ -303,6 +459,7 @@ class OnyxFloatingOverlayService : Service() {
                     val dy = event.rawY - initialTouchY
                     if (!dragged && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                         dragged = true
+                        mainHandler.removeCallbacks(singleTapVoiceRunnable)
                     }
                     if (dragged) {
                         val maxX = (resources.displayMetrics.widthPixels - orbSize).coerceAtLeast(0)
@@ -315,7 +472,18 @@ class OnyxFloatingOverlayService : Service() {
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!dragged) {
-                        if (isExpanded) collapseChatBox() else expandChatBox()
+                        val now = System.currentTimeMillis()
+                        val heldMs = now - downTimeMs
+                        if (heldMs >= 480L || now - lastOrbTapMs < 290L) {
+                            // Double-tap or Long-press: open/close full ONYX HUD panel
+                            mainHandler.removeCallbacks(singleTapVoiceRunnable)
+                            lastOrbTapMs = 0L
+                            if (isExpanded) collapseChatBox() else expandChatBox()
+                        } else {
+                            // Single-tap: quick silent voice toggle right from the orb (Ultron-Vision style!)
+                            lastOrbTapMs = now
+                            mainHandler.postDelayed(singleTapVoiceRunnable, 290L)
+                        }
                     } else {
                         // Gently snap orb to nearest left or right edge
                         val screenMid = resources.displayMetrics.widthPixels / 2
@@ -465,11 +633,19 @@ class OnyxFloatingOverlayService : Service() {
         titleCol.addView(subtitle)
         header.addView(titleCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
+        val eyeBtn = TextView(this).apply {
+            text = "EYE"
+            setTextColor(Color.parseColor("#38BDF8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setOnClickListener { sendOverlayPrompt("read screen") }
+        }
         val openAppBtn = TextView(this).apply {
             text = "Open"
             setTextColor(Color.parseColor("#00E5FF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             setOnClickListener {
                 launchMainAppAwake()
                 collapseChatBox()
@@ -478,17 +654,21 @@ class OnyxFloatingOverlayService : Service() {
         val closeBtn = TextView(this).apply {
             text = "—"
             setTextColor(Color.parseColor("#D8E4F5"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-            setPadding(dp(12), dp(4), dp(12), dp(4))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener { collapseChatBox() }
         }
         val sleepBtn = TextView(this).apply {
             text = "✕"
             setTextColor(Color.parseColor("#FF7A7A"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            setOnClickListener { stopSelf() }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setOnClickListener {
+                serviceScope.launch { prefsRepo.setSystemOverlayAutoStart(false) }
+                stopSelf()
+            }
         }
+        header.addView(eyeBtn)
         header.addView(openAppBtn)
         header.addView(closeBtn)
         header.addView(sleepBtn)
@@ -707,7 +887,9 @@ class OnyxFloatingOverlayService : Service() {
             wakeWordManager?.setAwakeMode(false)
             VoiceMicCoordinator.release(MicOwner.FLOATING_OVERLAY)
             updateMicButtonVisual(active = false)
+            orbCanvasView?.setOrbVisualState(OnyxOrbState.IDLE)
             statusTextView?.text = "Voice paused • Tap 🎤 to listen"
+            if (!isExpanded) showOrbPill("Voice paused", accentHex = "#00E5FF", durationMs = 2_000L)
             return
         }
 
@@ -717,7 +899,11 @@ class OnyxFloatingOverlayService : Service() {
         wakeWordManager?.setAwakeMode(true)
         wakeWordManager?.startLoop()
         updateMicButtonVisual(active = true)
+        orbCanvasView?.setOrbVisualState(OnyxOrbState.LISTENING)
         statusTextView?.text = "Listening live… say \"show numbers\", \"tap 3\", \"scroll down\""
+        if (!isExpanded) showOrbPill("Listening… say command", accentHex = "#00E676", durationMs = 3_500L) {
+            expandChatBox()
+        }
     }
 
     private fun ensureOverlayVoiceReady() {
@@ -754,6 +940,7 @@ class OnyxFloatingOverlayService : Service() {
             },
             onErrorMessage = { msg ->
                 statusTextView?.text = msg
+                orbCanvasView?.setOrbVisualState(OnyxOrbState.ERROR)
             },
             onEngineChanged = { engineLabel ->
                 if (isLiveVoiceOn) {
@@ -803,6 +990,11 @@ class OnyxFloatingOverlayService : Service() {
             if (liveResult.handled) {
                 appendBubble(liveResult.replySpeech, isUser = false)
                 statusTextView?.text = "Live • ${liveResult.intentTag}"
+                if (!isExpanded) {
+                    showOrbPill(liveResult.replySpeech.take(44), accentHex = "#00E5FF", durationMs = 3_400L) {
+                        expandChatBox()
+                    }
+                }
                 if (liveResult.needsAccessibility) {
                     AccessibilityHelper.openAccessibilitySettings(applicationContext)
                 }
@@ -815,6 +1007,7 @@ class OnyxFloatingOverlayService : Service() {
             val replyBubble = appendBubble("Thinking…", isUser = false)
             activeBubbleView = replyBubble
             statusTextView?.text = "Reasoning…"
+            orbCanvasView?.setOrbVisualState(OnyxOrbState.THINKING)
 
             val memories = database.learnedMemoryDao().getAllSnapshot()
             val telemetry = OnyxTelemetryProvider.snapshot(applicationContext, isTorchOn = false)
@@ -833,6 +1026,9 @@ class OnyxFloatingOverlayService : Service() {
 
                 if (chunk.isComplete) {
                     statusTextView?.text = "Active over any app • ${chunk.intentTag}"
+                    orbCanvasView?.setOrbVisualState(
+                        if (isLiveVoiceOn) OnyxOrbState.LISTENING else OnyxOrbState.IDLE
+                    )
                     chunk.taughtFact?.let { (topic, fact) ->
                         if (!savedTaught) {
                             savedTaught = true
@@ -919,6 +1115,72 @@ class OnyxFloatingOverlayService : Service() {
         runCatching { startActivity(launch) }
     }
 
+    private fun showOrbPill(
+        text: String,
+        accentHex: String = "#00E5FF",
+        durationMs: Long = 3_500L,
+        onClick: (() -> Unit)? = null,
+    ) {
+        if (!Settings.canDrawOverlays(this)) return
+        val op = orbParams ?: return
+        val density = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * density).toInt()
+
+        val pill = orbToastView ?: TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 2
+            maxWidth = dp(210)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+        }
+        pill.text = text
+        pill.background = GradientDrawable().apply {
+            setColor(Color.parseColor("#D8081426"))
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), Color.parseColor(accentHex))
+        }
+        pill.setOnClickListener {
+            hideOrbPill()
+            onClick?.invoke()
+        }
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val screenW = resources.displayMetrics.widthPixels
+        val onRightHalf = op.x > screenW / 2
+        val params = orbToastParams ?: WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        params.gravity = Gravity.TOP or if (onRightHalf) Gravity.END else Gravity.START
+        params.x = dp(62)
+        params.y = op.y.coerceAtLeast(dp(36))
+
+        if (pill.isAttachedToWindow) {
+            runCatching { windowManager.updateViewLayout(pill, params) }
+        } else {
+            runCatching { windowManager.addView(pill, params) }
+        }
+        orbToastView = pill
+        orbToastParams = params
+        mainHandler.removeCallbacks(hideToastRunnable)
+        mainHandler.postDelayed(hideToastRunnable, durationMs)
+    }
+
+    private fun hideOrbPill() {
+        mainHandler.removeCallbacks(hideToastRunnable)
+        removeViewSafely(orbToastView)
+    }
+
     private fun removeViewSafely(view: View?) {
         if (view != null && view.isAttachedToWindow) {
             runCatching { windowManager.removeView(view) }
@@ -981,8 +1243,19 @@ class OnyxFloatingOverlayService : Service() {
     }
 }
 
+private enum class OnyxOrbState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    HINT,
+    ERROR,
+}
+
 /**
- * Lightweight animated 3D-styled obsidian sphere orb with orbital rings for system overlay.
+ * Lightweight liquid hologram floating orb inspired by Ultron-Vision (45dp translucent):
+ * - Breathing radial plasma glow (sin wave)
+ * - Counter-rotating dual neon arcs (state color + coral accent)
+ * - Glass specular ring with live state color shifts
  */
 private class Onyx3DOrbView(
     context: Context,
@@ -990,41 +1263,55 @@ private class Onyx3DOrbView(
 ) : View(context) {
 
     private var angleDeg = 0f
-    private var awake = false
-    private var hintPulse = false
+    private var pulse = 0.88f
+    private var orbState = OnyxOrbState.IDLE
     private var animator: ValueAnimator? = null
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
+    private val glassPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(115, 255, 255, 255)
+        style = Paint.Style.STROKE
+    }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val arcRect = RectF()
+    private val outerArcRect = RectF()
 
     fun setAwakeVisual(isAwake: Boolean) {
-        awake = isAwake
-        alpha = if (isAwake || hintPulse) 0.88f else 0.58f
+        orbState = if (isAwake) OnyxOrbState.LISTENING else OnyxOrbState.IDLE
+        alpha = if (isAwake) 0.90f else 0.62f
         invalidate()
     }
 
     fun setHintPulse(active: Boolean) {
-        hintPulse = active
-        alpha = if (awake || hintPulse) 0.88f else 0.58f
+        if (orbState == OnyxOrbState.LISTENING) return
+        orbState = if (active) OnyxOrbState.HINT else OnyxOrbState.IDLE
+        alpha = if (active) 0.90f else 0.62f
+        invalidate()
+    }
+
+    fun setOrbVisualState(state: OnyxOrbState) {
+        orbState = state
+        alpha = if (state == OnyxOrbState.IDLE) 0.62f else 0.90f
         invalidate()
     }
 
     init {
-        alpha = 0.58f
+        alpha = 0.62f
     }
 
     fun startAnimation() {
         if (animator?.isRunning == true) return
-        animator = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 3_600L
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2_600L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
-                angleDeg = it.animatedValue as Float
+                val f = it.animatedValue as Float
+                angleDeg = f * 360f
+                pulse = 0.84f + 0.14f * sin(f * PI * 2.0).toFloat()
                 invalidate()
             }
             start()
@@ -1040,48 +1327,56 @@ private class Onyx3DOrbView(
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
-        val r = min(cx, cy) * 0.90f
+        val r = (min(cx, cy)) - 2f
         if (r <= 0f) return
 
-        val activeGlow = when {
-            awake -> Color.parseColor("#18E6A4")
-            hintPulse -> Color.parseColor("#FFB547")
-            else -> accentColor
+        val c1 = when (orbState) {
+            OnyxOrbState.LISTENING -> Color.parseColor("#00E676")
+            OnyxOrbState.THINKING -> Color.parseColor("#BB86FC")
+            OnyxOrbState.HINT -> Color.parseColor("#FFC107")
+            OnyxOrbState.ERROR -> Color.parseColor("#FF1744")
+            OnyxOrbState.IDLE -> accentColor
         }
+        val c2 = Color.parseColor("#FF1744")
 
-        // Translucent 3D obsidian sphere body
+        // Breathing liquid plasma core
+        val glowR = r * pulse
         fillPaint.shader = RadialGradient(
-            cx - r * 0.25f,
-            cy - r * 0.28f,
-            r * 1.1f,
+            cx,
+            cy,
+            glowR,
             intArrayOf(
-                Color.parseColor("#88213C66"),
-                Color.parseColor("#660B162B"),
-                Color.parseColor("#44040914"),
+                Color.argb(215, Color.red(c1), Color.green(c1), Color.blue(c1)),
+                Color.argb(85, Color.red(c2), Color.green(c2), Color.blue(c2)),
+                Color.TRANSPARENT,
             ),
-            floatArrayOf(0f, 0.55f, 1f),
+            floatArrayOf(0f, 0.56f, 1f),
             Shader.TileMode.CLAMP,
         )
-        canvas.drawCircle(cx, cy, r * 0.82f, fillPaint)
+        canvas.drawCircle(cx, cy, glowR, fillPaint)
         fillPaint.shader = null
 
-        // Subtle translucent outer border glow
-        ringPaint.color = activeGlow
-        ringPaint.alpha = if (awake) 205 else 135
-        ringPaint.strokeWidth = r * 0.08f
-        canvas.drawCircle(cx, cy, r * 0.86f, ringPaint)
+        // Subtle outer counter-rotating ring
+        val outerR = r * 0.84f
+        outerArcRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+        ringPaint.strokeWidth = r * 0.065f
+        ringPaint.color = c1
+        ringPaint.alpha = if (orbState == OnyxOrbState.IDLE) 150 else 225
+        canvas.drawArc(outerArcRect, -angleDeg * 0.8f, 95f, false, ringPaint)
 
-        // Orbiting 3D arc
-        val orbitR = r * 0.64f
+        // Primary dual counter-arcs (Ultron-Vision hologram feel)
+        val orbitR = r * 0.62f
         arcRect.set(cx - orbitR, cy - orbitR, cx + orbitR, cy + orbitR)
-        ringPaint.strokeWidth = r * 0.07f
-        ringPaint.alpha = if (awake) 225 else 160
-        canvas.drawArc(arcRect, angleDeg, 115f, false, ringPaint)
-        canvas.drawArc(arcRect, angleDeg + 180f, 90f, false, ringPaint)
+        ringPaint.strokeWidth = r * 0.095f
+        ringPaint.color = c1
+        ringPaint.alpha = 235
+        canvas.drawArc(arcRect, angleDeg, 110f, false, ringPaint)
+        ringPaint.color = c2
+        ringPaint.alpha = 215
+        canvas.drawArc(arcRect, angleDeg + 180f, 95f, false, ringPaint)
 
-        // Inner glowing core dot
-        fillPaint.color = activeGlow
-        fillPaint.alpha = if (awake) 230 else 165
-        canvas.drawCircle(cx, cy, r * 0.2f, fillPaint)
+        // Crisp specular glass ring
+        glassPaint.strokeWidth = (r * 0.055f).coerceAtLeast(1.6f)
+        canvas.drawCircle(cx, cy, r * 0.44f, glassPaint)
     }
 }

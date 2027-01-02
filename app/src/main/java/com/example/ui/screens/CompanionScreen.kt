@@ -852,7 +852,7 @@ private fun ArcHudReticle(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isActive) 9_000 else 22_000, easing = LinearEasing),
+            animation = tween(durationMillis = if (isActive) 6_000 else 24_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "reticle_spin",
@@ -860,60 +860,81 @@ private fun ArcHudReticle(
 
     Canvas(modifier = modifier) {
         val cx = size.width / 2f
-        val cy = size.height / 2f - 6.dp.toPx()
-        val r = min(size.width, size.height) * 0.36f
+        val cy = size.height / 2f - 4.dp.toPx()
+        val r = min(size.width, size.height) * 0.42f
         if (r <= 0f) return@Canvas
+        val c = Offset(cx, cy)
 
-        // Faint concentric range ring
-        drawCircle(
-            color = accent.copy(alpha = if (isActive) 0.24f else 0.12f),
-            radius = r * 1.18f,
-            center = Offset(cx, cy),
-            style = Stroke(width = 1.dp.toPx()),
-        )
-
-        // Rotating segmented telemetry arcs
-        rotate(degrees = spin, pivot = Offset(cx, cy)) {
-            drawArc(
-                color = accent.copy(alpha = if (isActive) 0.58f else 0.28f),
-                startAngle = 0f,
-                sweepAngle = 72f,
-                useCenter = false,
-                topLeft = Offset(cx - r, cy - r),
-                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-            )
-            drawArc(
-                color = accent.copy(alpha = if (isActive) 0.52f else 0.22f),
-                startAngle = 180f,
-                sweepAngle = 68f,
-                useCenter = false,
-                topLeft = Offset(cx - r, cy - r),
-                size = androidx.compose.ui.geometry.Size(r * 2f, r * 2f),
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+        // Concentric radar rings
+        listOf(1.0f, 0.88f, 0.68f).forEachIndexed { idx, k ->
+            drawCircle(
+                color = accent.copy(alpha = if (isActive) (0.28f - idx * 0.05f) else (0.14f - idx * 0.02f)),
+                radius = r * k,
+                center = c,
+                style = Stroke(width = 1.dp.toPx()),
             )
         }
 
-        // Counter-rotating degree ticks
-        val tickCount = 24
-        val outerTick = r * 1.24f
-        val innerTick = r * 1.18f
-        for (i in 0 until tickCount) {
-            val angleRad = ((i * (360f / tickCount) - spin * 0.5f) * PI / 180.0)
-            val start = Offset(
-                x = cx + (cos(angleRad) * innerTick).toFloat(),
-                y = cy + (sin(angleRad) * innerTick).toFloat(),
-            )
-            val end = Offset(
-                x = cx + (cos(angleRad) * outerTick).toFloat(),
-                y = cy + (sin(angleRad) * outerTick).toFloat(),
-            )
-            drawLine(
-                color = accent.copy(alpha = if (i % 6 == 0) 0.55f else 0.18f),
-                start = start,
-                end = end,
-                strokeWidth = if (i % 6 == 0) 2.dp.toPx() else 1.dp.toPx(),
-            )
+        // 72 precision radar ticks (major ticks every 30 deg)
+        for (i in 0 until 72) {
+            rotate(degrees = i * 5f, pivot = c) {
+                val isMajor = i % 6 == 0
+                drawLine(
+                    color = accent.copy(alpha = if (isMajor) (if (isActive) 0.78f else 0.45f) else 0.16f),
+                    start = Offset(cx, cy - r),
+                    end = Offset(cx, cy - r * (if (isMajor) 0.91f else 0.95f)),
+                    strokeWidth = if (isMajor) 1.8.dp.toPx() else 0.9.dp.toPx(),
+                )
+            }
+        }
+
+        // 3 counter-rotating segmented hologram arcs
+        listOf(
+            Triple(0.84f, 1.0f, 0.62f),
+            Triple(0.76f, -1.6f, 0.46f),
+            Triple(0.62f, 2.2f, 0.36f),
+        ).forEach { (k, speed, alphaBase) ->
+            val arcR = r * k
+            val topLeft = Offset(cx - arcR, cy - arcR)
+            val arcSize = androidx.compose.ui.geometry.Size(arcR * 2f, arcR * 2f)
+            val col = accent.copy(alpha = if (isActive) alphaBase + 0.18f else alphaBase * 0.65f)
+            for (start in listOf(0f, 180f)) {
+                drawArc(
+                    color = col,
+                    startAngle = start + spin * speed,
+                    sweepAngle = 70f,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = (r * 0.025f).coerceAtLeast(1.4.dp.toPx()), cap = StrokeCap.Round),
+                )
+            }
+        }
+
+        // Subtle 12-line counter-rotating star behind the 3D core
+        val starR = r * 0.50f
+        rotate(degrees = -spin * 0.7f, pivot = c) {
+            for (i in 0 until 12) {
+                val a = Math.toRadians(i * 30.0)
+                val b = Math.toRadians((i + 5) * 30.0)
+                drawLine(
+                    color = accent.copy(alpha = if (isActive) 0.28f else 0.12f),
+                    start = Offset(cx + (starR * cos(a)).toFloat(), cy + (starR * sin(a)).toFloat()),
+                    end = Offset(cx + (starR * cos(b)).toFloat(), cy + (starR * sin(b)).toFloat()),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+        }
+
+        // Tactical corner targeting brackets ([  ])
+        val arm = r * 0.17f
+        val bracketColor = accent.copy(alpha = if (isActive) 0.75f else 0.38f)
+        for (dx in listOf(-1f, 1f)) {
+            for (dy in listOf(-1f, 1f)) {
+                val p = Offset(cx + dx * r * 1.08f, cy + dy * r * 0.90f)
+                drawLine(bracketColor, p, Offset(p.x - dx * arm, p.y), 2.dp.toPx())
+                drawLine(bracketColor, p, Offset(p.x, p.y - dy * arm), 2.dp.toPx())
+            }
         }
     }
 }

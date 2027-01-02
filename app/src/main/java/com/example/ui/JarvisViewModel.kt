@@ -20,6 +20,7 @@ import com.example.core.audio.VoiceMicCoordinator
 import com.example.core.audio.VoskModelLang
 import com.example.core.audio.VoskModelManager
 import com.example.core.overlay.OnyxFloatingOverlayService
+import com.example.core.overlay.OnyxProactiveTriggerEngine
 import com.example.core.overlay.SystemOverlayHelper
 import com.example.core.engine.BrainMemoryStats
 import com.example.core.engine.BrainRamProfile
@@ -58,6 +59,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -222,6 +224,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             OnyxScreenControlService.proactiveHint.collect { hint ->
                 _uiState.update { it.copy(proactiveHint = hint) }
+            }
+        }
+        viewModelScope.launch {
+            OnyxProactiveTriggerEngine.latestAlert.collect { alert ->
+                if (!alert.isNullOrBlank()) {
+                    _uiState.update { it.copy(statusSnackbar = alert) }
+                    OnyxProactiveTriggerEngine.clearAlert()
+                }
             }
         }
         viewModelScope.launch {
@@ -1062,6 +1072,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         saveFormProfile(OnyxFormProfile())
     }
 
+    fun ensureAlwaysOnOrbIfPermitted() {
+        if (!SystemOverlayHelper.canDrawOverlays(appContext)) return
+        if (OnyxFloatingOverlayService.isRunning.value) return
+        viewModelScope.launch {
+            val shouldStart = prefsRepo.preferences.first().systemOverlayAutoStart
+            if (shouldStart && SystemOverlayHelper.canDrawOverlays(appContext) && !OnyxFloatingOverlayService.isRunning.value) {
+                val started = SystemOverlayHelper.startOverlay(appContext)
+                if (started) {
+                    _uiState.update { it.copy(hasOverlayPermission = true, isSystemOverlayRunning = true) }
+                }
+            }
+        }
+    }
+
     fun toggleSystemOverlay() {
         if (!SystemOverlayHelper.canDrawOverlays(appContext)) {
             val opened = SystemOverlayHelper.openOverlayPermissionSettings(appContext)
@@ -1079,6 +1103,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (OnyxFloatingOverlayService.isRunning.value) {
             SystemOverlayHelper.stopOverlay(appContext)
+            viewModelScope.launch { prefsRepo.setSystemOverlayAutoStart(false) }
             _uiState.update {
                 it.copy(
                     isSystemOverlayRunning = false,
@@ -1087,12 +1112,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
         } else {
             val started = SystemOverlayHelper.startOverlay(appContext)
+            if (started) {
+                viewModelScope.launch { prefsRepo.setSystemOverlayAutoStart(true) }
+            }
             _uiState.update {
                 it.copy(
                     hasOverlayPermission = true,
                     isSystemOverlayRunning = started,
                     statusSnackbar = if (started) {
-                        "Floating 3D Onyx orb is now active over other apps!"
+                        "Floating hologram orb active! 1-tap = voice, double-tap/hold = HUD."
                     } else {
                         "Could not start floating orb. Check overlay permission."
                     },

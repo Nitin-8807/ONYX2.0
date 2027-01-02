@@ -42,6 +42,7 @@ data class UserPreferences(
     val formPincode: String = "",
     val formAddress: String = "",
     val proactiveScreenAssist: Boolean = true,
+    val systemOverlayAutoStart: Boolean = true,
 ) {
     fun toFormProfile(): OnyxFormProfile = OnyxFormProfile(
         fullName = formFullName,
@@ -77,6 +78,7 @@ class PreferencesRepository(private val context: Context) {
         val FORM_PINCODE = stringPreferencesKey("form_pincode")
         val FORM_ADDRESS = stringPreferencesKey("form_address")
         val PROACTIVE_SCREEN_ASSIST = booleanPreferencesKey("proactive_screen_assist")
+        val SYSTEM_OVERLAY_AUTO_START = booleanPreferencesKey("system_overlay_auto_start")
     }
 
     val preferences: Flow<UserPreferences> = context.jarvisDataStore.data.map { prefs ->
@@ -114,6 +116,7 @@ class PreferencesRepository(private val context: Context) {
             formPincode = prefs[Keys.FORM_PINCODE].orEmpty(),
             formAddress = prefs[Keys.FORM_ADDRESS].orEmpty(),
             proactiveScreenAssist = prefs[Keys.PROACTIVE_SCREEN_ASSIST] ?: true,
+            systemOverlayAutoStart = prefs[Keys.SYSTEM_OVERLAY_AUTO_START] ?: true,
         )
     }
 
@@ -180,5 +183,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setProactiveScreenAssist(enabled: Boolean) {
         context.jarvisDataStore.edit { it[Keys.PROACTIVE_SCREEN_ASSIST] = enabled }
+    }
+
+    suspend fun setSystemOverlayAutoStart(enabled: Boolean) {
+        context.jarvisDataStore.edit { it[Keys.SYSTEM_OVERLAY_AUTO_START] = enabled }
     }
 }

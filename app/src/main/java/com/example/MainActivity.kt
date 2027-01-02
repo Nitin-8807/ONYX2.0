@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+        viewModel.ensureAlwaysOnOrbIfPermitted()
         viewModel.syncWakeLoopWithLifecycle(isForeground = true, hasMicPermission = hasMic)
     }
 
@@ -541,7 +542,7 @@ private fun OnyxRoot(
                 onWakeOrSleepClick = onWakeOrSleepClick,
                 onMicClick = onVoiceClick,
                 onSendMessage = { text -> viewModel.submitPrompt(text) },
-                showCollapsedOrb = uiState.currentTab != NavTab.COMPANION,
+                showCollapsedOrb = uiState.currentTab != NavTab.COMPANION && !uiState.isSystemOverlayRunning,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing),
             )
         }

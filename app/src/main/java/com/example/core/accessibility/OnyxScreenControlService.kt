@@ -26,9 +26,17 @@ import android.view.animation.DecelerateInterpolator
 import com.example.core.engine.CrossScriptMatcher
 import com.example.core.engine.SafetyFloorAndTaintGuard
 import com.example.core.model.ScreenElement
+import com.example.core.overlay.OnyxFloatingOverlayService
+import com.example.core.overlay.SystemOverlayHelper
+import com.example.data.local.PreferencesRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 data class LiveScreenNode(
@@ -105,6 +113,18 @@ class OnyxScreenControlService : AccessibilityService() {
         scanCurrentScreen(force = true)
         if (_isProactiveAssistEnabled.value) {
             evaluateProactiveHint()
+        }
+        // Keep the floating hologram orb alive everywhere when Accessibility reconnects
+        if (SystemOverlayHelper.canDrawOverlays(this) && !OnyxFloatingOverlayService.isRunning.value) {
+            val ctx = applicationContext
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                val autoStart = runCatching {
+                    PreferencesRepository(ctx).preferences.first().systemOverlayAutoStart
+                }.getOrDefault(false)
+                if (autoStart && SystemOverlayHelper.canDrawOverlays(ctx) && !OnyxFloatingOverlayService.isRunning.value) {
+                    SystemOverlayHelper.startOverlay(ctx)
+                }
+            }
         }
         Log.i(TAG, "OnyxScreenControlService connected")
     }
