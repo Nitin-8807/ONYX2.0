@@ -87,4 +87,52 @@ object SystemOverlayHelper {
         }
         return runCatching { context.startActivity(appDetails) }.isSuccess
     }
+
+    /**
+     * Opens App Info so users can allow Android 13+ Restricted Settings, disable
+     * "Pause app activity if unused", and set Battery usage to Unrestricted.
+     */
+    fun openAppInfoSettings(context: Context): Boolean {
+        val appDetails = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}"),
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching { context.startActivity(appDetails) }.isSuccess
+    }
+
+    /**
+     * Opens the manufacturer's official Auto-Start / Background Power Manager screen
+     * (Xiaomi/POCO/Redmi, Oppo/Realme, Vivo, OnePlus, Samsung, Asus, Huawei) with safe
+     * fallback to standard App Info. Zero restricted permissions required.
+     */
+    fun openOemAutostartSettings(context: Context): Boolean {
+        val candidates = listOf(
+            // Xiaomi / Redmi / POCO (MIUI / HyperOS)
+            Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+            // Oppo / Realme (ColorOS)
+            Intent().setClassName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+            Intent().setClassName("com.coloros.safecenter", "com.coloros.safecenter.startupapp.StartupAppListActivity"),
+            Intent().setClassName("com.oppo.safe", "com.oppo.safe.permission.startup.StartupAppListActivity"),
+            // Vivo / iQOO
+            Intent().setClassName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+            Intent().setClassName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+            // OnePlus
+            Intent().setClassName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
+            // Samsung Device Care / Sleeping apps
+            Intent().setClassName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+            // Asus
+            Intent().setClassName("com.asus.mobilemanager", "com.asus.mobilemanager.autostart.AutoStartActivity"),
+            // Huawei / Honor
+            Intent().setClassName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(intent) }.isSuccess) {
+                return true
+            }
+        }
+        return openAppInfoSettings(context)
+    }
 }

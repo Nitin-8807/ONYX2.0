@@ -71,17 +71,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.core.accessibility.AccessibilityHelper
 import com.example.core.accessibility.OnyxFormProfile
 import com.example.core.audio.VoskModelLang
 import com.example.core.engine.BrainRamProfile
 import com.example.core.model.CompanionPersona
 import com.example.core.model.VisualInkStyle
+import com.example.core.overlay.SystemOverlayHelper
 import com.example.data.local.CloudAiMode
 import com.example.data.local.UserPreferences
 import com.example.ui.JarvisUiState
@@ -590,7 +593,14 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(14.dp))
 
         // 1c. Live Screen Control (Jarvis / Sky Accessibility)
-        val a11yAccent = if (uiState.isAccessibilityEnabled) EmeraldPulse else SolarAmber
+        val localCtx = LocalContext.current
+        val a11yStoppedByOs = remember(uiState.isAccessibilityEnabled, uiState.liveScreenNodeCount) {
+            AccessibilityHelper.isSettingEnabledButStopped(localCtx)
+        }
+        val a11yAccent = when {
+            uiState.isAccessibilityEnabled && !a11yStoppedByOs -> EmeraldPulse
+            else -> SolarAmber
+        }
         SettingsSectionCard(
             icon = Icons.Outlined.TouchApp,
             title = "Live Screen Control (Jarvis / Sky)",
@@ -602,10 +612,10 @@ fun SettingsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = if (uiState.isAccessibilityEnabled) {
-                        "Active • ${uiState.liveScreenNodeCount} items indexed"
-                    } else {
-                        "Accessibility Service: Off"
+                    text = when {
+                        a11yStoppedByOs -> "Toggled ON • Paused by battery saver"
+                        uiState.isAccessibilityEnabled -> "Active • ${uiState.liveScreenNodeCount} items indexed"
+                        else -> "Accessibility Service: Off"
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = a11yAccent,
@@ -621,10 +631,36 @@ fun SettingsScreen(
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Control any app by voice: see numbered badges (#1, #2...), tap buttons by number or Hindi/English name, scroll, type, Back/Home, and read screen live.",
+                text = if (a11yStoppedByOs) {
+                    "Your phone stopped Onyx in background. Tap Auto-Start & App Info below: set Battery to Unrestricted, turn OFF 'Pause app activity if unused', then toggle Accessibility OFF→ON once."
+                } else {
+                    "Control any app by voice: numbered badges (#1, #2...), tap, scroll, type, split screen, and hands-free 'Yes/Haan' voice approval. Keep Auto-Start ON so your phone doesn't turn it off."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { SystemOverlayHelper.openOemAutostartSettings(localCtx) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_oem_autostart_button"),
+                ) {
+                    Text("Auto-Start", maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { SystemOverlayHelper.openAppInfoSettings(localCtx) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("settings_app_info_button"),
+                ) {
+                    Text("App Info", maxLines = 1)
+                }
+            }
             Spacer(modifier = Modifier.height(8.dp))
             SettingsToggleRow(
                 title = "Proactive Jarvis Watch",

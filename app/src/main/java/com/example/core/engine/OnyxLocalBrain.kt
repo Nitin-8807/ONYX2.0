@@ -204,11 +204,17 @@ object OnyxLocalBrain {
             )
         }
 
-        // 3. Search built-in compact offline knowledge base
+        // 3. Search built-in compact offline knowledge base (word-boundary safe so "lagao" never triggers "lag"!)
         var bestItem: OfflineKnowledgeItem? = null
         var bestScore = 0.0
         for (item in knowledgeBase) {
-            val phraseHit = item.keywords.any { kw -> translit.contains(kw) }
+            val phraseHit = item.keywords.any { kw ->
+                if (' ' in kw) {
+                    translit.contains(kw)
+                } else {
+                    Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(translit)
+                }
+            }
             val kwTokens = item.keywords.flatMap { tokenize(it) }.toSet()
             val tokenScore = scoreMatch(queryTokens, translit, kwTokens, item.keywords.joinToString(" "))
             val total = if (phraseHit) maxOf(tokenScore, 0.86) else tokenScore
@@ -218,7 +224,7 @@ object OnyxLocalBrain {
             }
         }
 
-        if (bestItem != null && bestScore >= 0.38) {
+        if (bestItem != null && bestScore >= 0.45) {
             val pct = (bestScore * 100).toInt().coerceIn(50, 98)
             return LocalBrainReply(
                 answer = bestItem.answer,

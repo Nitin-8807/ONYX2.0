@@ -55,10 +55,13 @@ import com.example.core.accessibility.AccessibilityHelper
 import com.example.core.accessibility.OnyxLiveCommandExecutor
 import com.example.core.accessibility.OnyxProactiveHint
 import com.example.core.accessibility.OnyxScreenControlService
+import com.example.core.accessibility.VoiceApprovalDecision
+import com.example.core.accessibility.VoiceApprovalHelper
 import com.example.core.audio.MicOwner
 import com.example.core.audio.OnyxWakeWordManager
 import com.example.core.audio.VoiceController
 import com.example.core.audio.VoiceMicCoordinator
+import com.example.core.engine.OnyxSystemAction
 import com.example.core.engine.OnyxSystemActionExecutor
 import com.example.core.engine.OnyxTelemetryProvider
 import com.example.core.engine.SafetyFloorAndTaintGuard
@@ -127,6 +130,8 @@ class OnyxFloatingOverlayService : Service() {
     private var triggerEngine: OnyxProactiveTriggerEngine? = null
     private var isLiveVoiceOn = false
     private var explicitlyStopped = false
+    private var pendingConfirmAction: OnyxSystemAction? = null
+    private var pendingConfirmBtn: TextView? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastOrbTapMs = 0L
     private val singleTapVoiceRunnable = Runnable {
@@ -217,15 +222,17 @@ class OnyxFloatingOverlayService : Service() {
 
     private fun updateHeaderStatus(a11yConnected: Boolean, pkg: String) {
         if (isLiveVoiceOn) return
+        val stoppedByOs = !a11yConnected && AccessibilityHelper.isSettingEnabledButStopped(applicationContext)
         val enabled = a11yConnected || AccessibilityHelper.isEnabled(applicationContext)
         statusTextView?.apply {
             val appName = pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
             text = when {
+                stoppedByOs -> "Paused by battery saver • Tap to fix"
                 enabled && appName.isNotBlank() && pkg != packageName -> "Watching $appName • Safe Mode"
                 enabled -> "Live Screen Ctrl ON • Watch Active"
                 else -> "Tap here to enable Screen Ctrl"
             }
-            setTextColor(Color.parseColor(if (enabled) "#2EE59D" else "#FFB547"))
+            setTextColor(Color.parseColor(if (enabled && !stoppedByOs) "#2EE59D" else "#FFB547"))
         }
     }
 
@@ -560,8 +567,8 @@ class OnyxFloatingOverlayService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val widthPx = min(resources.displayMetrics.widthPixels - dp(24), dp(360))
-        val heightPx = min((resources.displayMetrics.heightPixels * 0.54f).toInt(), dp(460))
+        val widthPx = min(resources.displayMetrics.widthPixels - dp(20), dp(370))
+        val heightPx = min((resources.displayMetrics.heightPixels * 0.56f).toInt(), dp(490))
 
         chatParams = WindowManager.LayoutParams(
             widthPx,
@@ -579,11 +586,11 @@ class OnyxFloatingOverlayService : Service() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#C8081122"))
+                setColor(Color.parseColor("#EC071020"))
                 cornerRadius = dp(24).toFloat()
-                setStroke(dp(1), Color.parseColor("#8800E5FF"))
+                setStroke(dp(1), Color.parseColor("#AA00E5FF"))
             }
-            elevation = dp(10).toFloat()
+            elevation = dp(12).toFloat()
         }
 
         // Header
@@ -732,48 +739,60 @@ class OnyxFloatingOverlayService : Service() {
         )
         updateProactiveBanner(currentProactiveHint)
 
-        // Compact Live Screen Control Bar (#, ↓, ←, ⌂, Read, Form)
-        val quickRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(4), dp(10), dp(6))
-        }
-        val quickActions = listOf(
-            "#" to "toggle_numbers",
-            "↓" to "scroll down",
-            "←" to "back",
-            "⌂" to "home",
-            "Read" to "read screen",
-            "Form" to "fill form",
+        // 2-Row Tactical Control Deck (screen nav + smart window/media actions)
+        val controlRows = listOf(
+            listOf(
+                "#" to "toggle_numbers",
+                "↓" to "scroll down",
+                "↑" to "scroll up",
+                "←" to "back",
+                "⌂" to "home",
+                "⧉" to "switch app",
+            ),
+            listOf(
+                "Read" to "read screen",
+                "Form" to "fill form",
+                "⏯" to "play pause",
+                "⏭" to "next video",
+                "Split" to "split screen",
+                "Lock" to "lock screen",
+            ),
         )
-        quickActions.forEachIndexed { idx, (label, cmd) ->
-            val chip = TextView(this).apply {
-                text = label
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#38E8FF"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(4), dp(8), dp(4), dp(8))
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#2438E8FF"))
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), Color.parseColor("#5538E8FF"))
-                }
-                setOnClickListener {
-                    if (cmd == "toggle_numbers") {
-                        val next = !OnyxScreenControlService.isNumbersOverlayVisible.value
-                        sendOverlayPrompt(if (next) "show numbers" else "hide numbers")
-                    } else {
-                        sendOverlayPrompt(cmd)
+        controlRows.forEach { rowItems ->
+            val quickRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(2), dp(10), dp(3))
+            }
+            rowItems.forEachIndexed { idx, (label, cmd) ->
+                val chip = TextView(this).apply {
+                    text = label
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#4CEEFF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    setPadding(dp(2), dp(6), dp(2), dp(6))
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#2E143252"))
+                        cornerRadius = dp(11).toFloat()
+                        setStroke(dp(1), Color.parseColor("#6638E8FF"))
+                    }
+                    setOnClickListener {
+                        if (cmd == "toggle_numbers") {
+                            val next = !OnyxScreenControlService.isNumbersOverlayVisible.value
+                            sendOverlayPrompt(if (next) "show numbers" else "hide numbers")
+                        } else {
+                            sendOverlayPrompt(cmd)
+                        }
                     }
                 }
+                val lp = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    if (idx > 0) marginStart = dp(4)
+                }
+                quickRow.addView(chip, lp)
             }
-            val lp = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-                if (idx > 0) marginStart = dp(4)
-            }
-            quickRow.addView(chip, lp)
+            root.addView(quickRow)
         }
-        root.addView(quickRow)
 
         // Input bar
         val inputRow = LinearLayout(this).apply {
@@ -966,6 +985,58 @@ class OnyxFloatingOverlayService : Service() {
             return
         }
 
+        // Hands-free voice approve/cancel for pending Call/SMS confirmation (no screen touch needed!)
+        val stagedAction = pendingConfirmAction
+        if (stagedAction != null) {
+            when (VoiceApprovalHelper.classify(prompt)) {
+                VoiceApprovalDecision.APPROVE -> {
+                    val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
+                    appendBubble(safePrompt, isUser = true)
+                    val res = OnyxSystemActionExecutor.execute(applicationContext, stagedAction)
+                    pendingConfirmBtn?.isEnabled = false
+                    pendingConfirmBtn?.alpha = 0.55f
+                    pendingConfirmAction = null
+                    pendingConfirmBtn = null
+                    appendBubble(res.message, isUser = false)
+                    statusTextView?.text = "Approved by voice"
+                    if (!isExpanded) {
+                        showOrbPill(res.message.take(40), accentHex = "#2EE59D", durationMs = 3_200L)
+                    }
+                    serviceScope.launch {
+                        if (prefsRepo.preferences.first().ttsEnabled) {
+                            ensureOverlayVoiceReady()
+                            voiceController?.speak(res.message)
+                        }
+                    }
+                    return
+                }
+                VoiceApprovalDecision.CANCEL -> {
+                    val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
+                    appendBubble(safePrompt, isUser = true)
+                    pendingConfirmBtn?.isEnabled = false
+                    pendingConfirmBtn?.alpha = 0.4f
+                    pendingConfirmAction = null
+                    pendingConfirmBtn = null
+                    val cancelMsg = "Cancelled pending action."
+                    appendBubble(cancelMsg, isUser = false)
+                    statusTextView?.text = cancelMsg
+                    if (!isExpanded) showOrbPill("Cancelled", accentHex = "#FFB547", durationMs = 2_200L)
+                    serviceScope.launch {
+                        if (prefsRepo.preferences.first().ttsEnabled) {
+                            ensureOverlayVoiceReady()
+                            voiceController?.speak(cancelMsg)
+                        }
+                    }
+                    return
+                }
+                VoiceApprovalDecision.NONE -> {
+                    // User issued a brand-new command; clear stale approval state
+                    pendingConfirmAction = null
+                    pendingConfirmBtn = null
+                }
+            }
+        }
+
         val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
         appendBubble(safePrompt, isUser = true)
 
@@ -1039,7 +1110,47 @@ class OnyxFloatingOverlayService : Service() {
                             "MAPS_ROUTE",
                             "WEB_SEARCH",
                         )
-                        if (!action.requiresConfirm && !chunk.isSampleCloudNotice && chunk.intentTag in autoIntents) {
+                        if (action.requiresConfirm) {
+                            pendingConfirmAction = action
+                            val approveBtn = TextView(this@OnyxFloatingOverlayService).apply {
+                                val d = resources.displayMetrics.density
+                                this.text = "Approve: ${action.label} (or say 'Haan')"
+                                setTextColor(Color.parseColor("#04101D"))
+                                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                                typeface = Typeface.DEFAULT_BOLD
+                                setPadding((12 * d).toInt(), (7 * d).toInt(), (12 * d).toInt(), (7 * d).toInt())
+                                background = GradientDrawable().apply {
+                                    setColor(Color.parseColor("#2EE59D"))
+                                    cornerRadius = 12f * d
+                                }
+                                setOnClickListener { view ->
+                                    val res = OnyxSystemActionExecutor.execute(applicationContext, action)
+                                    appendBubble(res.message, isUser = false)
+                                    view.isEnabled = false
+                                    view.alpha = 0.55f
+                                    pendingConfirmAction = null
+                                    pendingConfirmBtn = null
+                                }
+                            }
+                            pendingConfirmBtn = approveBtn
+                            val lp = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            ).apply {
+                                val d = resources.displayMetrics.density
+                                topMargin = (4 * d).toInt()
+                                bottomMargin = (4 * d).toInt()
+                            }
+                            messagesContainer?.addView(approveBtn, lp)
+                            scrollToBottom()
+                            if (!isExpanded) {
+                                showOrbPill("Say 'Haan' to ${action.label}", accentHex = "#2EE59D", durationMs = 4_800L)
+                            }
+                            if (prefs.ttsEnabled) {
+                                ensureOverlayVoiceReady()
+                                voiceController?.speak("${chunk.accumulatedSpeech} Say Yes or Haan to approve, or No to cancel.")
+                            }
+                        } else if (!chunk.isSampleCloudNotice && chunk.intentTag in autoIntents) {
                             OnyxSystemActionExecutor.execute(applicationContext, action)
                         }
                     }

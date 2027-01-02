@@ -31,6 +31,15 @@ object OnyxWebAndMediaActions {
         return openHttpsUrl(context, "https://www.youtube.com/")
     }
 
+    fun openYouTubeReelsOrShorts(context: Context): Boolean {
+        val shortsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/shorts")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            setPackage("com.google.android.youtube")
+        }
+        if (runCatching { context.startActivity(shortsIntent); true }.getOrDefault(false)) return true
+        return openHttpsUrl(context, "https://www.youtube.com/shorts")
+    }
+
     fun searchYouTube(context: Context, query: String): Boolean {
         val clean = query.replace(Regex("[\\p{Cntrl}]"), " ").trim().take(120)
         if (clean.isEmpty()) return openYouTube(context)
@@ -42,6 +51,76 @@ object OnyxWebAndMediaActions {
         val launchedApp = runCatching { context.startActivity(ytIntent); true }.getOrDefault(false)
         if (launchedApp) return true
         return openHttpsUrl(context, "https://www.youtube.com/results?search_query=$encoded")
+    }
+
+    fun openMusicApp(context: Context, preferQuery: String? = null): Boolean {
+        if (!preferQuery.isNullOrBlank()) {
+            val ytMusicSearch = Intent(Intent.ACTION_VIEW, Uri.parse("https://music.youtube.com/search?q=${Uri.encode(preferQuery)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setPackage("com.google.android.apps.youtube.music")
+            }
+            if (runCatching { context.startActivity(ytMusicSearch); true }.getOrDefault(false)) return true
+            val spotifySearch = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(preferQuery)}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setPackage("com.spotify.music")
+            }
+            if (runCatching { context.startActivity(spotifySearch); true }.getOrDefault(false)) return true
+            return searchYouTube(context, preferQuery)
+        }
+        val musicIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_MUSIC)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(musicIntent); true }.getOrDefault(false)) return true
+        return openKnownApp(context, "youtube music") ?: openYouTube(context)
+    }
+
+    fun openKnownApp(context: Context, appQuery: String): Boolean? {
+        val key = appQuery.lowercase().trim()
+        val packageMap = mapOf(
+            "youtube" to "com.google.android.youtube",
+            "yt" to "com.google.android.youtube",
+            "youtube music" to "com.google.android.apps.youtube.music",
+            "yt music" to "com.google.android.apps.youtube.music",
+            "spotify" to "com.spotify.music",
+            "chrome" to "com.android.chrome",
+            "browser" to "com.android.chrome",
+            "maps" to "com.google.android.apps.maps",
+            "google maps" to "com.google.android.apps.maps",
+            "whatsapp" to "com.whatsapp",
+            "instagram" to "com.instagram.android",
+            "telegram" to "org.telegram.messenger",
+            "gmail" to "com.google.android.gm",
+            "play store" to "com.android.vending",
+            "calculator" to "com.google.android.calculator",
+            "clock" to "com.google.android.deskclock",
+            "photos" to "com.google.android.apps.photos",
+            "drive" to "com.google.android.apps.docs",
+        )
+        val pkg = packageMap[key] ?: return null
+        val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { context.startActivity(launch); true }.getOrDefault(false)) return true
+        }
+        return false
+    }
+
+    fun adjustMediaVolume(context: Context, direction: Int): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+        return runCatching {
+            val flag = AudioManager.FLAG_SHOW_UI
+            when {
+                direction == 2 -> {
+                    val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, (max * 0.85f).toInt().coerceAtLeast(1), flag)
+                }
+                direction > 0 -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, flag)
+                direction < 0 -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, flag)
+                else -> am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, flag)
+            }
+            true
+        }.getOrDefault(false)
     }
 
     fun sendMediaKey(context: Context, keyCode: Int): Boolean {

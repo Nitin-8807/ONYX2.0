@@ -11,12 +11,51 @@ data class LiveCommandResult(
     val blockedSensitive: Boolean = false,
 )
 
+enum class VoiceApprovalDecision {
+    APPROVE,
+    CANCEL,
+    NONE,
+}
+
 /**
- * Parses and executes real-time live screen control commands in English, Hindi, and Hinglish:
- * - Jarvis / Sky live screen actions (numbered badges, tap, scroll, back/home, screenshot, read)
- * - Safe non-sensitive form autofill & field-by-field voice entry
- * - YouTube app/search & media playback controls (play/pause/next/prev/skip ad/like/fullscreen)
+ * Classifies hands-free voice replies when Onyx is waiting for confirmation on a gated action
+ * (like Call or SMS draft) so users never have to touch the screen to approve or cancel.
+ */
+object VoiceApprovalHelper {
+    private val approvePhrases = setOf(
+        "yes", "yeah", "yep", "ok", "okay", "approve", "approved", "confirm", "confirmed",
+        "execute", "run", "proceed", "go ahead", "do it", "yes do it", "send", "call",
+        "haan", "ha", "han", "haanji", "ha ji", "ji haan", "theek hai", "thik hai",
+        "kar do", "kardo", "bhej do", "bhejdo", "chalu karo", "approve karo", "confirm karo",
+        "call karo", "call lagao", "haan kar do", "haan bhej do", "yes approve", "yes confirm",
+        "हाँ", "हां", "हा", "हाँजी", "ठीक है", "कर दो", "भेज दो", "स्वीकार",
+    )
+
+    private val cancelPhrases = setOf(
+        "no", "nope", "nah", "cancel", "stop", "abort", "dismiss", "skip", "never mind", "nevermind",
+        "nahi", "na", "nahin", "mat karo", "mat bhejo", "ruko", "band karo", "rehne do", "rakh do",
+        "cancel karo", "nahi chahiye", "chhodo", "नहीं", "ना", "मत करो", "रद्द", "रुको",
+    )
+
+    fun classify(rawPrompt: String): VoiceApprovalDecision {
+        val norm = rawPrompt.trim().lowercase().trim(' ', '.', '!', '?', ',')
+        if (norm in approvePhrases) return VoiceApprovalDecision.APPROVE
+        if (norm in cancelPhrases) return VoiceApprovalDecision.CANCEL
+        return VoiceApprovalDecision.NONE
+    }
+}
+
+/**
+ * Parses and executes real-time live screen, media, music, window, and editor control commands
+ * in English, Hindi, and Hinglish — combining proven patterns from deepx-jarvis, joyride,
+ * deskdive, and freefall with strict safety guards:
+ * - Natural music/song/reels/video launch ("lo fi music lagao", "gaana bajao", "reels lagao", "play <query>")
+ * - YouTube & universal media keys (play/pause/next/prev/mute/volume up/down/full)
+ * - Safe app launching (YouTube, YT Music, Spotify, Chrome, Maps, WhatsApp, Instagram, Telegram, Calculator, etc.)
  * - Official Aadhaar (myAadhaar), DigiLocker, Parivahan, IRCTC, UMANG & HTTPS browser navigation
+ * - Window controls (switch/last app, split screen, full screen, lock screen, recents, notifications, screenshot)
+ * - Gesture suite (tap, double tap, long press, bare number tap, scroll up/down/top/bottom, swipe left/right, auto-scroll reels)
+ * - Editor controls (type, clear text, submit/enter, safe form autofill & field-by-field voice entry)
  */
 object OnyxLiveCommandExecutor {
 
@@ -31,7 +70,20 @@ object OnyxLiveCommandExecutor {
         "eight" to 8, "aath" to 8, "आठ" to 8,
         "nine" to 9, "nau" to 9, "नौ" to 9,
         "ten" to 10, "das" to 10, "दस" to 10,
+        "eleven" to 11, "gyarah" to 11, "ग्यारह" to 11,
+        "twelve" to 12, "barah" to 12, "बारह" to 12,
+        "thirteen" to 13, "terah" to 13, "तेरह" to 13,
+        "fourteen" to 14, "chaudah" to 14, "चौदह" to 14,
+        "fifteen" to 15, "pandrah" to 15, "पंद्रह" to 15,
+        "sixteen" to 16, "solah" to 16, "सोलह" to 16,
+        "seventeen" to 17, "satrah" to 17, "सत्रह" to 17,
+        "eighteen" to 18, "atharah" to 18, "अठारह" to 18,
+        "nineteen" to 19, "unnis" to 19, "उन्नीस" to 19,
+        "twenty" to 20, "bees" to 20, "बीस" to 20,
     )
+
+    private val NUMBER_TOKEN_PATTERN =
+        "(\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|ek|do|teen|char|chaar|paanch|panch|chhe|che|saat|aath|nau|das|gyarah|barah|terah|chaudah|pandrah|solah|satrah|atharah|unnis|bees|एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस|ग्यारह|बारह|तेरह|चौदह|पंद्रह|सोलह|सत्रह|अठारह|उन्नीस|बीस)"
 
     fun tryExecute(
         context: Context,
@@ -61,7 +113,7 @@ object OnyxLiveCommandExecutor {
             )
         }
 
-        // 0b. Other official portals & quick websites
+        // 0b. Other official portals
         val portalMap = listOf(
             listOf("digilocker", "digi locker", "डिजीलॉकर") to (OnyxWebAndMediaActions.OFFICIAL_DIGILOCKER_URL to "DigiLocker"),
             listOf("parivahan", "driving licence", "rc download", "परिवहन") to (OnyxWebAndMediaActions.OFFICIAL_PARIVAHAN_URL to "Parivahan"),
@@ -79,31 +131,77 @@ object OnyxLiveCommandExecutor {
             }
         }
 
-        // 0c. YouTube open / search & universal media playback keys
-        val ytPlayMatch = Regex("^(?:play|chalao|sunao)\\s+(.+?)\\s+(?:on youtube|youtube par|youtube pe|in youtube)$", RegexOption.IGNORE_CASE).find(cleaned)
+        // 0c. Volume controls (instant AudioManager response)
+        if (lower in setOf("volume full", "max volume", "full volume", "awaaz full", "awaaz badha do full")) {
+            val ok = OnyxWebAndMediaActions.adjustMediaVolume(context, 2)
+            return LiveCommandResult(true, if (ok) "Volume turned up high." else "Volume control unavailable.", "MEDIA_VOLUME_MAX")
+        }
+        if (lower in setOf("volume up", "increase volume", "awaaz badhao", "awaz badhao", "sound up", "louder", "आवाज बढ़ाओ")) {
+            val ok = OnyxWebAndMediaActions.adjustMediaVolume(context, 1)
+            return LiveCommandResult(true, if (ok) "Volume increased." else "Volume control unavailable.", "MEDIA_VOLUME_UP")
+        }
+        if (lower in setOf("volume down", "decrease volume", "lower volume", "awaaz kam", "awaaz kam karo", "awaz kam karo", "quieter", "आवाज कम")) {
+            val ok = OnyxWebAndMediaActions.adjustMediaVolume(context, -1)
+            return LiveCommandResult(true, if (ok) "Volume lowered." else "Volume control unavailable.", "MEDIA_VOLUME_DOWN")
+        }
+        if (lower in setOf("mute", "unmute", "toggle mute", "mute volume", "sound band", "awaaz band")) {
+            val ok = OnyxWebAndMediaActions.adjustMediaVolume(context, 0)
+            return LiveCommandResult(true, if (ok) "Toggled media mute." else "Mute control unavailable.", "MEDIA_MUTE")
+        }
+
+        // 0d. Reels / Shorts open & playback intents (deepx-jarvis InstantIntentRouter style)
+        if (lower in setOf("reels lagao", "reels chalao", "open reels", "open shorts", "shorts lagao", "shorts chalao", "youtube shorts", "रील्स लगाओ", "रील्स चलाओ")) {
+            val ok = OnyxWebAndMediaActions.openYouTubeReelsOrShorts(context)
+            return LiveCommandResult(true, if (ok) "Opened Shorts / Reels." else "Could not open Shorts.", "REELS_OPEN")
+        }
+
+        // 0e. Natural English / Hindi / Hinglish music, song & YouTube play/search commands
+        // Fixes screenshot bug: "Lo fi music lagao" now launches music/YouTube instead of RAM tip!
+        val isGenericMediaWord = lower in setOf("music", "song", "songs", "gaana", "gana", "music lagao", "gaana lagao", "gana lagao", "gaana bajao", "music bajao", "music chalao", "play music", "play song", "play songs", "गाना चलाओ", "गाना बजाओ", "संगीत चलाओ")
+        if (isGenericMediaWord) {
+            val ok = OnyxWebAndMediaActions.openMusicApp(context)
+            return LiveCommandResult(true, if (ok) "Opened Music app." else "Could not open Music.", "MUSIC_OPEN")
+        }
+
+        val hinglishPlaySuffix = Regex("^(.+?)\\s+(?:lagao|bajao|chalao|sunao|play karo|search karo|लगाओ|बजाओ|चलाओ|सुनाओ)$", RegexOption.IGNORE_CASE).find(cleaned)
+        val ytPlayPrefix = Regex("^(?:play|chalao|sunao|bajao|lagao)\\s+(.+?)\\s+(?:on youtube|youtube par|youtube pe|in youtube)$", RegexOption.IGNORE_CASE).find(cleaned)
             ?: Regex("^(?:youtube\\s+(?:search|play|par|pe|mein)|search\\s+youtube\\s+(?:for)?)\\s+(.+)$", RegexOption.IGNORE_CASE).find(cleaned)
-        if (ytPlayMatch != null) {
-            val query = ytPlayMatch.groupValues[1]
-                .replace(Regex("(?i)\\s+(?:chalao|play karo|search karo|dikhao)$"), "")
+            ?: Regex("^(?:play|bajao|sunao)\\s+(.+)$", RegexOption.IGNORE_CASE).find(cleaned)
+
+        val matchedMediaQuery = when {
+            ytPlayPrefix != null -> ytPlayPrefix.groupValues[1].trim()
+            hinglishPlaySuffix != null -> hinglishPlaySuffix.groupValues[1].trim()
+            else -> null
+        }
+        val mediaQueryLower = matchedMediaQuery?.lowercase().orEmpty()
+        val isNonMediaVerbTarget = mediaQueryLower in setOf(
+            "call", "phone", "timer", "alarm", "torch", "light", "flashlight", "batti",
+            "wifi", "bluetooth", "hotspot", "data", "brightness", "video", "pause", "next", "previous", "reels", "reel", "shorts", "short",
+            "form", "setting", "settings",
+        ) || mediaQueryLower.startsWith("call ") || mediaQueryLower.startsWith("phone ")
+        if (!matchedMediaQuery.isNullOrBlank() && !isNonMediaVerbTarget && matchedMediaQuery.length >= 2) {
+            val isMusicIntent = listOf("music", "song", "songs", "lo fi", "lofi", "gaana", "gana", "audio", "playlist", "beat", "beats", "bhajan", "rap", "mp3", "गाना", "संगीत")
+                .any { it in mediaQueryLower }
+            val cleanQuery = matchedMediaQuery
+                .replace(Regex("(?i)\\s+(?:on youtube|youtube par|youtube pe|in youtube|on spotify)$"), "")
                 .trim()
-            if (query.isNotBlank()) {
-                val ok = OnyxWebAndMediaActions.searchYouTube(context, query)
+            if (cleanQuery.isNotBlank()) {
+                val ok = if (isMusicIntent && "youtube" !in lower) {
+                    OnyxWebAndMediaActions.openMusicApp(context, cleanQuery)
+                } else {
+                    OnyxWebAndMediaActions.searchYouTube(context, cleanQuery)
+                }
+                val dest = if (isMusicIntent && "youtube" !in lower) "Music / YouTube" else "YouTube"
                 return LiveCommandResult(
                     handled = true,
-                    replySpeech = if (ok) "Searching \"$query\" on YouTube." else "Could not open YouTube.",
-                    intentTag = "YOUTUBE_SEARCH",
+                    replySpeech = if (ok) "Playing \"$cleanQuery\" on $dest." else "Could not open $dest.",
+                    intentTag = if (isMusicIntent) "MUSIC_SEARCH_PLAY" else "YOUTUBE_SEARCH",
                 )
             }
         }
-        if (lower in setOf("open youtube", "youtube", "youtube kholo", "yt kholo", "यूट्यूब खोलो", "launch youtube")) {
-            val ok = OnyxWebAndMediaActions.openYouTube(context)
-            return LiveCommandResult(
-                handled = true,
-                replySpeech = if (ok) "Opened YouTube." else "Could not open YouTube.",
-                intentTag = "YOUTUBE_OPEN",
-            )
-        }
-        if (lower in setOf("pause", "pause video", "video pause", "youtube pause", "pause music", "roko", "रोको")) {
+
+        // 0f. Universal media playback keys
+        if (lower in setOf("pause", "pause video", "video pause", "youtube pause", "pause music", "roko", "video roko", "रोको")) {
             val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PAUSE)
             return LiveCommandResult(true, if (ok) "Paused playback." else "Media pause unavailable.", "MEDIA_PAUSE")
         }
@@ -115,16 +213,35 @@ object OnyxLiveCommandExecutor {
             val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
             return LiveCommandResult(true, if (ok) "Toggled play/pause." else "Media toggle unavailable.", "MEDIA_PLAY_PAUSE")
         }
-        if (lower in setOf("next video", "next song", "next track", "agla video", "अगला वीडियो")) {
+        if (lower in setOf("next video", "next song", "next track", "agla video", "agla gaana", "अगला वीडियो", "अगला गाना")) {
             val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
             return LiveCommandResult(true, if (ok) "Skipped to next." else "Next track unavailable.", "MEDIA_NEXT")
         }
-        if (lower in setOf("previous video", "previous song", "prev video", "pichla video", "पिछला वीडियो")) {
+        if (lower in setOf("previous video", "previous song", "prev video", "pichla video", "pichla gaana", "पिछला वीडियो")) {
             val ok = OnyxWebAndMediaActions.sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             return LiveCommandResult(true, if (ok) "Went to previous." else "Previous track unavailable.", "MEDIA_PREV")
         }
 
-        // 0d. Web Browser open & safe HTTPS website navigation
+        // 0g. Safe known app launcher (Play-compliant explicit map, no QUERY_ALL_PACKAGES!)
+        val openAppMatch = Regex("^(?:open|launch|start|kholo)\\s+(.+?)(?:\\s+(?:app|kholo|open karo))?$", RegexOption.IGNORE_CASE).find(cleaned)
+            ?: Regex("^(.+?)\\s+(?:kholo|open karo|खोलो)$", RegexOption.IGNORE_CASE).find(cleaned)
+        if (openAppMatch != null) {
+            val appName = openAppMatch.groupValues[1].trim()
+            val knownResult = OnyxWebAndMediaActions.openKnownApp(context, appName)
+            if (knownResult != null) {
+                return LiveCommandResult(
+                    handled = true,
+                    replySpeech = if (knownResult) "Opened $appName." else "$appName is not installed on this device.",
+                    intentTag = "OPEN_APP",
+                )
+            }
+        }
+        if (lower in setOf("open youtube", "youtube", "youtube kholo", "yt kholo", "यूट्यूब खोलो", "launch youtube")) {
+            val ok = OnyxWebAndMediaActions.openYouTube(context)
+            return LiveCommandResult(true, if (ok) "Opened YouTube." else "Could not open YouTube.", "YOUTUBE_OPEN")
+        }
+
+        // 0h. Web Browser open & safe HTTPS website navigation
         if (lower in setOf("open browser", "open chrome", "browser kholo", "chrome kholo", "ब्राउज़र खोलो")) {
             val ok = OnyxWebAndMediaActions.openBrowser(context)
             return LiveCommandResult(true, if (ok) "Opened browser." else "Could not open browser.", "BROWSER_OPEN")
@@ -142,7 +259,7 @@ object OnyxLiveCommandExecutor {
             }
         }
 
-        // ---- 1. Accessibility-Backed Live Screen Commands ----
+        // ---- 1. Accessibility-Backed Live Screen, Window, Reels & Editor Commands ----
         val matchedIntent = detectScreenIntent(cleaned, lower) ?: return LiveCommandResult(
             handled = false,
             replySpeech = "",
@@ -153,7 +270,7 @@ object OnyxLiveCommandExecutor {
         if (service == null || !AccessibilityHelper.isEnabled(context)) {
             return LiveCommandResult(
                 handled = true,
-                replySpeech = "Enable Onyx Live Screen Control in Settings → Live Screen Control to control buttons, forms, and tabs on screen.",
+                replySpeech = "Enable Onyx Live Screen Control in Settings → Accessibility to run live taps, scrolling, split screen, and form filling.",
                 intentTag = "LIVE_ACCESSIBILITY_OFF",
                 needsAccessibility = true,
             )
@@ -175,15 +292,25 @@ object OnyxLiveCommandExecutor {
                 )
             }
 
+            is ParsedScreenCmd.ClearText -> {
+                val res = service.clearFocusedInput()
+                LiveCommandResult(true, res.message, "LIVE_CLEAR_TEXT", blockedSensitive = res.blockedSensitive)
+            }
+
+            is ParsedScreenCmd.SubmitIme -> {
+                val res = service.submitSafeImeAction()
+                LiveCommandResult(true, res.message, "LIVE_SUBMIT_IME", blockedSensitive = res.blockedSensitive)
+            }
+
             is ParsedScreenCmd.ShowNumbers -> {
                 service.setNumbersOverlayVisible(true)
                 val count = service.scanCurrentScreen(force = true).count { it.isClickable || it.isEditable }
                 LiveCommandResult(
                     handled = true,
                     replySpeech = if (count > 0) {
-                        "Showing $count numbered badges on screen. Say \"tap\" with a number."
+                        "Showing $count numbered badges on screen. Say a number or \"tap <number>\"."
                     } else {
-                        "Numbers overlay ON, no clickable items detected right now."
+                        "Numbers overlay ON, no clickable items detected on the app underneath right now."
                     },
                     intentTag = "LIVE_SHOW_NUMBERS",
                 )
@@ -206,6 +333,25 @@ object OnyxLiveCommandExecutor {
                 LiveCommandResult(true, if (service.goHome()) "Going home." else "Home action unavailable.", "LIVE_HOME")
             }
 
+            is ParsedScreenCmd.SwitchApp -> {
+                LiveCommandResult(true, if (service.switchToPreviousApp()) "Switched to previous app." else "Couldn't switch apps right now.", "LIVE_SWITCH_APP")
+            }
+
+            is ParsedScreenCmd.ToggleSplitScreen -> {
+                val wasSplit = service.isSplitScreenActive()
+                val ok = service.toggleSplitScreen()
+                val msg = when {
+                    !ok -> "Split screen is not supported by this app or screen."
+                    wasSplit -> "Exited split screen."
+                    else -> "Toggled split screen — pick the second app."
+                }
+                LiveCommandResult(true, msg, "LIVE_SPLIT_SCREEN")
+            }
+
+            is ParsedScreenCmd.LockScreen -> {
+                LiveCommandResult(true, if (service.lockScreenAction()) "Locking screen." else "Screen lock requires Android 9 or newer.", "LIVE_LOCK_SCREEN")
+            }
+
             is ParsedScreenCmd.Recents -> {
                 LiveCommandResult(true, if (service.openRecents()) "Opened recent apps." else "Recents unavailable.", "LIVE_RECENTS")
             }
@@ -226,6 +372,30 @@ object OnyxLiveCommandExecutor {
                 )
             }
 
+            is ParsedScreenCmd.AutoScrollStart -> {
+                service.startAutoScroll(down = matchedIntent.down)
+                LiveCommandResult(
+                    true,
+                    "Auto-scrolling ${if (matchedIntent.down) "down" else "up"}. Say \"stop scrolling\" anytime.",
+                    "LIVE_AUTO_SCROLL_START",
+                )
+            }
+
+            is ParsedScreenCmd.AutoScrollStop -> {
+                service.stopAutoScroll()
+                LiveCommandResult(true, "Stopped auto-scrolling.", "LIVE_AUTO_SCROLL_STOP")
+            }
+
+            is ParsedScreenCmd.ScrollTop -> {
+                service.scrollToTop()
+                LiveCommandResult(true, "Scrolling to top.", "LIVE_SCROLL_TOP")
+            }
+
+            is ParsedScreenCmd.ScrollBottom -> {
+                service.scrollToBottom()
+                LiveCommandResult(true, "Scrolling to bottom.", "LIVE_SCROLL_BOTTOM")
+            }
+
             is ParsedScreenCmd.ScrollDown -> {
                 LiveCommandResult(true, if (service.scrollDown()) "Scrolled down." else "Couldn't scroll down here.", "LIVE_SCROLL_DOWN")
             }
@@ -243,7 +413,7 @@ object OnyxLiveCommandExecutor {
             }
 
             is ParsedScreenCmd.TapNumber -> {
-                val res = service.tapByNumber(matchedIntent.number)
+                val res = service.tapByNumber(matchedIntent.number, doubleTap = matchedIntent.doubleTap, longPress = matchedIntent.longPress)
                 LiveCommandResult(
                     handled = true,
                     replySpeech = res.message,
@@ -253,7 +423,7 @@ object OnyxLiveCommandExecutor {
             }
 
             is ParsedScreenCmd.TapText -> {
-                val res = service.tapByText(matchedIntent.query)
+                val res = service.tapByText(matchedIntent.query, doubleTap = matchedIntent.doubleTap, longPress = matchedIntent.longPress)
                 LiveCommandResult(
                     handled = true,
                     replySpeech = res.message,
@@ -277,26 +447,35 @@ object OnyxLiveCommandExecutor {
     private sealed class ParsedScreenCmd {
         data object FillForm : ParsedScreenCmd()
         data class FillField(val fieldLabel: String, val value: String) : ParsedScreenCmd()
+        data object ClearText : ParsedScreenCmd()
+        data object SubmitIme : ParsedScreenCmd()
         data object ShowNumbers : ParsedScreenCmd()
         data object HideNumbers : ParsedScreenCmd()
         data object ReadScreen : ParsedScreenCmd()
         data object GoBack : ParsedScreenCmd()
         data object GoHome : ParsedScreenCmd()
+        data object SwitchApp : ParsedScreenCmd()
+        data object ToggleSplitScreen : ParsedScreenCmd()
+        data object LockScreen : ParsedScreenCmd()
         data object Recents : ParsedScreenCmd()
         data object Notifications : ParsedScreenCmd()
         data object QuickSettings : ParsedScreenCmd()
         data object Screenshot : ParsedScreenCmd()
+        data class AutoScrollStart(val down: Boolean) : ParsedScreenCmd()
+        data object AutoScrollStop : ParsedScreenCmd()
+        data object ScrollTop : ParsedScreenCmd()
+        data object ScrollBottom : ParsedScreenCmd()
         data object ScrollDown : ParsedScreenCmd()
         data object ScrollUp : ParsedScreenCmd()
         data object SwipeLeft : ParsedScreenCmd()
         data object SwipeRight : ParsedScreenCmd()
-        data class TapNumber(val number: Int) : ParsedScreenCmd()
-        data class TapText(val query: String) : ParsedScreenCmd()
+        data class TapNumber(val number: Int, val doubleTap: Boolean = false, val longPress: Boolean = false) : ParsedScreenCmd()
+        data class TapText(val query: String, val doubleTap: Boolean = false, val longPress: Boolean = false) : ParsedScreenCmd()
         data class TypeText(val text: String) : ParsedScreenCmd()
     }
 
     private fun detectScreenIntent(cleaned: String, lower: String): ParsedScreenCmd? {
-        // 1. Safe Form Autofill
+        // 1. Safe Form Autofill & Editor Controls (Joyride SkydiveEditor pattern)
         if (listOf("fill form", "auto fill", "autofill", "form bharo", "form fill", "फॉर्म भरो").any { it in lower }) {
             return ParsedScreenCmd.FillForm
         }
@@ -304,16 +483,31 @@ object OnyxLiveCommandExecutor {
         fillFieldRegex.find(cleaned)?.let { match ->
             return ParsedScreenCmd.FillField(match.groupValues[1].trim(), match.groupValues[2].trim())
         }
+        if (lower in setOf("clear text", "clear box", "clear input", "delete text", "saaf karo", "text hatao", "टेक्स्ट हटाओ")) {
+            return ParsedScreenCmd.ClearText
+        }
+        if (lower in setOf("enter", "press enter", "submit search", "search button", "done typing")) {
+            return ParsedScreenCmd.SubmitIme
+        }
 
-        // 2. YouTube & Browser on-screen controls mapped to real live taps
+        // 2. YouTube, Reels & Browser on-screen controls
         if (listOf("skip ad", "skip ads", "ad skip", "ऐड स्किप").any { it in lower }) {
             return ParsedScreenCmd.TapText("Skip")
         }
         if (lower in setOf("like video", "like this video", "video like")) {
             return ParsedScreenCmd.TapText("Like")
         }
-        if (lower in setOf("fullscreen", "full screen", "enter fullscreen")) {
-            return ParsedScreenCmd.TapText("Enter fullscreen")
+        if (lower in setOf("next reel", "next short", "skip reel", "agli reel", "अगली रील")) {
+            return ParsedScreenCmd.ScrollDown
+        }
+        if (lower in setOf("previous reel", "prev reel", "last reel", "pichli reel", "पिछली रील")) {
+            return ParsedScreenCmd.ScrollUp
+        }
+        if (lower in setOf("stop scrolling", "stop auto scroll", "stop autoscroll", "stop reels", "scroll band karo", "स्क्रॉल बंद करो")) {
+            return ParsedScreenCmd.AutoScrollStop
+        }
+        if (lower.startsWith("auto scroll") || lower.startsWith("autoscroll") || lower.startsWith("keep scrolling") || lower in setOf("reels scroll", "auto scroll on")) {
+            return ParsedScreenCmd.AutoScrollStart(down = "up" !in lower)
         }
         if (lower in setOf("refresh", "refresh page", "reload", "reload page")) {
             return ParsedScreenCmd.TapText("Refresh")
@@ -350,12 +544,21 @@ object OnyxLiveCommandExecutor {
             return ParsedScreenCmd.ReadScreen
         }
 
-        // 5. Global Navigation
+        // 5. Window & Global Navigation (deepx-jarvis WindowControlHub pattern)
         if (lower in setOf("back", "go back", "browser back", "piche", "peeche", "piche jao", "peeche jao", "बैक", "पीछे", "पीछे जाओ")) {
             return ParsedScreenCmd.GoBack
         }
-        if (lower in setOf("home", "go home", "home screen", "होम", "होम स्क्रीन")) {
+        if (lower in setOf("home", "go home", "home screen", "minimize", "minimize app", "होम", "होम स्क्रीन")) {
             return ParsedScreenCmd.GoHome
+        }
+        if (lower in setOf("switch app", "last app", "previous app", "pichla app", "app switch", "alt tab")) {
+            return ParsedScreenCmd.SwitchApp
+        }
+        if (lower in setOf("split screen", "snap left", "snap right", "exit split screen", "full screen", "fullscreen", "maximize", "restore window", "स्प्लिट स्क्रीन")) {
+            return ParsedScreenCmd.ToggleSplitScreen
+        }
+        if (lower in setOf("lock screen", "screen lock", "lock phone", "phone lock", "स्क्रीन लॉक")) {
+            return ParsedScreenCmd.LockScreen
         }
         if (lower in setOf("recents", "recent apps", "show recents", "app switcher", "रीसेंट")) {
             return ParsedScreenCmd.Recents
@@ -371,6 +574,12 @@ object OnyxLiveCommandExecutor {
         }
 
         // 6. Scroll & Swipe
+        if (lower in setOf("scroll to top", "go to top", "top", "sabse upar")) {
+            return ParsedScreenCmd.ScrollTop
+        }
+        if (lower in setOf("scroll to bottom", "go to bottom", "bottom", "sabse niche")) {
+            return ParsedScreenCmd.ScrollBottom
+        }
         if (listOf("scroll down", "niche scroll", "neeche scroll", "scroll niche", "scroll neeche", "swipe up", "नीचे स्क्रॉल", "स्क्रॉल डाउन").any { it in lower } ||
             lower in setOf("niche", "neeche", "down")
         ) {
@@ -395,24 +604,41 @@ object OnyxLiveCommandExecutor {
             if (payload.isNotBlank()) return ParsedScreenCmd.TypeText(payload)
         }
 
-        // 8. Tap by Number
-        val numPrefixRegex = Regex("^(?:tap|click|press|select|open|number|hit|dabao|टैप|क्लिक|दबाओ)\\s+(?:number\\s+)?#?(\\d+|one|two|three|four|five|six|seven|eight|nine|ten|ek|do|teen|char|chaar|paanch|panch|chhe|che|saat|aath|nau|das|एक|दो|तीन|चार|पांच|पाँच|छह|सात|आठ|नौ|दस)$", RegexOption.IGNORE_CASE)
+        // 8. Double-Tap & Long-Press (Joyride click/hold gesture patterns)
+        val doubleNumRegex = Regex("^(?:double tap|double click)\\s+(?:number\\s+)?#?$NUMBER_TOKEN_PATTERN$", RegexOption.IGNORE_CASE)
+        doubleNumRegex.find(cleaned)?.let { match ->
+            val num = parseSpokenNumber(match.groupValues[1])
+            if (num != null && num in 1..60) return ParsedScreenCmd.TapNumber(num, doubleTap = true)
+        }
+        val longNumRegex = Regex("^(?:long press|hold|press and hold)\\s+(?:number\\s+)?#?$NUMBER_TOKEN_PATTERN$", RegexOption.IGNORE_CASE)
+        longNumRegex.find(cleaned)?.let { match ->
+            val num = parseSpokenNumber(match.groupValues[1])
+            if (num != null && num in 1..60) return ParsedScreenCmd.TapNumber(num, longPress = true)
+        }
+        val doubleTextRegex = Regex("^(?:double tap|double click)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        doubleTextRegex.find(cleaned)?.let { match ->
+            val target = match.groupValues[1].trim()
+            if (target.isNotBlank() && target.length <= 48) return ParsedScreenCmd.TapText(target, doubleTap = true)
+        }
+        val longTextRegex = Regex("^(?:long press|hold|press and hold)\\s+(.+)$", RegexOption.IGNORE_CASE)
+        longTextRegex.find(cleaned)?.let { match ->
+            val target = match.groupValues[1].trim()
+            if (target.isNotBlank() && target.length <= 48) return ParsedScreenCmd.TapText(target, longPress = true)
+        }
+
+        // 9. Tap by Number (supports 1..60 + English/Hindi/Hinglish spoken words 1..20)
+        val numPrefixRegex = Regex("^(?:tap|click|press|select|open|number|hit|dabao|टैप|क्लिक|दबाओ)\\s+(?:number\\s+)?#?$NUMBER_TOKEN_PATTERN$", RegexOption.IGNORE_CASE)
         numPrefixRegex.find(cleaned)?.let { match ->
-            val token = match.groupValues[1].lowercase()
-            val num = token.toIntOrNull() ?: numberWords[token]
-            if (num != null && num in 1..60) {
-                return ParsedScreenCmd.TapNumber(num)
-            }
+            val num = parseSpokenNumber(match.groupValues[1])
+            if (num != null && num in 1..60) return ParsedScreenCmd.TapNumber(num)
         }
         val numSuffixRegex = Regex("^#?(\\d+)\\s+(?:dabao|tap|click|par click|pe click|दबाओ|टैप)$", RegexOption.IGNORE_CASE)
         numSuffixRegex.find(cleaned)?.let { match ->
             val num = match.groupValues[1].toIntOrNull()
-            if (num != null && num in 1..60) {
-                return ParsedScreenCmd.TapNumber(num)
-            }
+            if (num != null && num in 1..60) return ParsedScreenCmd.TapNumber(num)
         }
 
-        // 9. Tap by Visible Text (cross-script matched!)
+        // 10. Tap by Visible Text (cross-script matched!)
         val tapTextPrefix = Regex("^(?:tap|click|press|tap on|click on|टैप|क्लिक)\\s+(.+)$", RegexOption.IGNORE_CASE)
         tapTextPrefix.find(cleaned)?.let { match ->
             val target = match.groupValues[1].trim()
@@ -428,7 +654,7 @@ object OnyxLiveCommandExecutor {
             }
         }
 
-        // 10. Bare badge number (e.g. "10" or "#10") when live snapshot badges exist
+        // 11. Bare badge number (e.g. "10" or "#10") when live snapshot badges exist
         val bareNumMatch = Regex("^#?(\\d{1,2})$").find(lower)
         bareNumMatch?.let { match ->
             val num = match.groupValues[1].toIntOrNull()
@@ -440,6 +666,11 @@ object OnyxLiveCommandExecutor {
         }
 
         return null
+    }
+
+    private fun parseSpokenNumber(rawToken: String): Int? {
+        val token = rawToken.lowercase()
+        return token.toIntOrNull() ?: numberWords[token]
     }
 
     private fun normalizeDigits(input: String): String {

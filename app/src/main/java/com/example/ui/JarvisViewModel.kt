@@ -12,6 +12,8 @@ import com.example.core.accessibility.OnyxFormProfile
 import com.example.core.accessibility.OnyxLiveCommandExecutor
 import com.example.core.accessibility.OnyxProactiveHint
 import com.example.core.accessibility.OnyxScreenControlService
+import com.example.core.accessibility.VoiceApprovalDecision
+import com.example.core.accessibility.VoiceApprovalHelper
 import com.example.core.assistant.DefaultAssistantHelper
 import com.example.core.audio.MicOwner
 import com.example.core.audio.OnyxWakeWordManager
@@ -402,6 +404,67 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
+        // Hands-free voice approval/cancel when a Call/SMS draft is waiting (no screen touch needed!)
+        val stagedAction = _uiState.value.pendingSystemAction
+        if (stagedAction != null) {
+            when (VoiceApprovalHelper.classify(prompt)) {
+                VoiceApprovalDecision.APPROVE -> {
+                    val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
+                    val execResult = OnyxSystemActionExecutor.execute(appContext, stagedAction)
+                    val userMsg = OnyxChatMessage(id = nextMessageId++, isUser = true, text = safePrompt)
+                    val botMsg = OnyxChatMessage(
+                        id = nextMessageId++,
+                        isUser = false,
+                        text = execResult.message,
+                        companionName = preferences.value.selectedCompanion.displayName,
+                        intentTag = "VOICE_APPROVED",
+                        safetySeverity = SafetySeverity.SAFE,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            promptInput = if (overridePrompt == null) "" else it.promptInput,
+                            pendingSystemAction = null,
+                            confirmApproved = true,
+                            chatMessages = (it.chatMessages + userMsg + botMsg).takeLast(12),
+                            statusSnackbar = execResult.message,
+                            animationState = CompanionAnimationState.HAPPY,
+                        )
+                    }
+                    if (preferences.value.ttsEnabled) {
+                        voiceController.speak(execResult.message)
+                    }
+                    return
+                }
+                VoiceApprovalDecision.CANCEL -> {
+                    val safePrompt = SafetyFloorAndTaintGuard.audit(prompt).sanitizedText
+                    val cancelMsg = "Cancelled pending action."
+                    val userMsg = OnyxChatMessage(id = nextMessageId++, isUser = true, text = safePrompt)
+                    val botMsg = OnyxChatMessage(
+                        id = nextMessageId++,
+                        isUser = false,
+                        text = cancelMsg,
+                        companionName = preferences.value.selectedCompanion.displayName,
+                        intentTag = "VOICE_CANCELLED",
+                        safetySeverity = SafetySeverity.SAFE,
+                    )
+                    _uiState.update {
+                        it.copy(
+                            promptInput = if (overridePrompt == null) "" else it.promptInput,
+                            pendingSystemAction = null,
+                            confirmApproved = false,
+                            chatMessages = (it.chatMessages + userMsg + botMsg).takeLast(12),
+                            statusSnackbar = cancelMsg,
+                        )
+                    }
+                    if (preferences.value.ttsEnabled) {
+                        voiceController.speak(cancelMsg)
+                    }
+                    return
+                }
+                VoiceApprovalDecision.NONE -> Unit
+            }
+        }
+
         // Instant live screen control, form fill, YouTube, browser & official portals
         val liveResult = OnyxLiveCommandExecutor.tryExecute(
             context = appContext,
@@ -563,7 +626,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     }
 
                     if (preferences.value.ttsEnabled) {
-                        voiceController.speak(chunk.accumulatedSpeech)
+                        val spoken = if (chunk.systemAction?.requiresConfirm == true) {
+                            "${chunk.accumulatedSpeech} Say Yes or Haan to approve hands-free, or No to cancel."
+                        } else {
+                            chunk.accumulatedSpeech
+                        }
+                        voiceController.speak(spoken)
                     }
 
                     logDao.insert(

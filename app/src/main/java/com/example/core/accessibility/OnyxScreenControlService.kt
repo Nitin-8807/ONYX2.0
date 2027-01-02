@@ -91,17 +91,45 @@ class OnyxScreenControlService : AccessibilityService() {
     private var lastScanTimeMs = 0L
     private var lastProactiveCheckMs = 0L
     private var lastProactiveHintId = ""
+    private var autoScrollDown = true
+    private var autoScrollStepsRemaining = 0
 
     private val refreshOverlayRunnable = Runnable {
-        if (_isNumbersOverlayVisible.value) {
-            scanCurrentScreen(force = true)
-            overlayView?.setNodes(_lastSnapshot.value)
+        runCatching {
+            if (_isNumbersOverlayVisible.value) {
+                scanCurrentScreen(force = true)
+                overlayView?.setNodes(_lastSnapshot.value)
+            }
+        }
+    }
+
+    private val autoScrollRunnable = object : Runnable {
+        override fun run() {
+            if (!_isAutoScrolling.value || autoScrollStepsRemaining <= 0) {
+                stopAutoScroll()
+                return
+            }
+            val pkg = _currentPackage.value.lowercase()
+            val sensitiveTokens = listOf("paytm", "phonepe", "gpay", "paisa", "bhim", "bank", "hdfc", "icici", "sbi", "axis", "kotak", "cred", "authenticator", "myaadhaar")
+            if (sensitiveTokens.any { it in pkg }) {
+                stopAutoScroll()
+                return
+            }
+            autoScrollStepsRemaining--
+            if (autoScrollDown) scrollDown() else scrollUp()
+            if (autoScrollStepsRemaining > 0 && _isAutoScrolling.value) {
+                mainHandler.postDelayed(this, AUTO_SCROLL_INTERVAL_MS)
+            } else {
+                stopAutoScroll()
+            }
         }
     }
 
     private val proactiveScanRunnable = Runnable {
-        if (_isProactiveAssistEnabled.value) {
-            evaluateProactiveHint()
+        runCatching {
+            if (_isProactiveAssistEnabled.value) {
+                evaluateProactiveHint()
+            }
         }
     }
 
@@ -132,27 +160,31 @@ class OnyxScreenControlService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val pkg = event.packageName?.toString().orEmpty()
-        val isIgnoredPkg = pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui"
-        val pkgChanged = !isIgnoredPkg && pkg != _currentPackage.value
-        if (!isIgnoredPkg) {
-            _currentPackage.value = pkg
-        }
-        val now = System.currentTimeMillis()
-        if (_isNumbersOverlayVisible.value && now - lastScanTimeMs >= 260L) {
-            mainHandler.removeCallbacks(refreshOverlayRunnable)
-            mainHandler.postDelayed(refreshOverlayRunnable, 140L)
-        }
-        // Proactive Jarvis screen watching (debounced, strictly local, never touches passwords)
-        val shouldWatch = _isProactiveAssistEnabled.value &&
-            pkg != packageName &&
-            (pkgChanged ||
-                (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && now - lastProactiveCheckMs >= 1_200L) ||
-                (now - lastProactiveCheckMs >= 3_800L))
-        if (shouldWatch) {
-            lastProactiveCheckMs = now
-            mainHandler.removeCallbacks(proactiveScanRunnable)
-            mainHandler.postDelayed(proactiveScanRunnable, 420L)
+        runCatching {
+            val pkg = event.packageName?.toString().orEmpty()
+            val isRealApp = isAppWindowPackage(pkg)
+            val pkgChanged = isRealApp && pkg != _currentPackage.value
+            if (isRealApp) {
+                _currentPackage.value = pkg
+            }
+            val now = System.currentTimeMillis()
+            if (_isNumbersOverlayVisible.value && now - lastScanTimeMs >= 380L) {
+                mainHandler.removeCallbacks(refreshOverlayRunnable)
+                mainHandler.postDelayed(refreshOverlayRunnable, 180L)
+            }
+            // Gently throttled proactive Jarvis screen watching (low CPU/RAM so OEMs don't kill Accessibility!)
+            val shouldWatch = _isProactiveAssistEnabled.value &&
+                isRealApp &&
+                (pkgChanged ||
+                    (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && now - lastProactiveCheckMs >= 2_200L) ||
+                    (now - lastProactiveCheckMs >= 5_500L))
+            if (shouldWatch) {
+                lastProactiveCheckMs = now
+                mainHandler.removeCallbacks(proactiveScanRunnable)
+                mainHandler.postDelayed(proactiveScanRunnable, 600L)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Ignored transient accessibility event error", err)
         }
     }
 
@@ -280,6 +312,7 @@ class OnyxScreenControlService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopAutoScroll()
         mainHandler.removeCallbacksAndMessages(null)
         detachOverlay()
         _isConnected.value = false
@@ -304,7 +337,7 @@ class OnyxScreenControlService : AccessibilityService() {
 
         try {
             val activePkg = root.packageName?.toString().orEmpty()
-            if (activePkg.isNotBlank() && activePkg != packageName && activePkg != "com.android.systemui") {
+            if (isAppWindowPackage(activePkg)) {
                 _currentPackage.value = activePkg
             }
             walkTree(
@@ -471,13 +504,61 @@ class OnyxScreenControlService : AccessibilityService() {
         overlayAttached = false
     }
 
-    // ---- Global Navigation Actions ----
+    // ---- Global Navigation & Window Controls (deepx-jarvis WindowControlHub pattern) ----
 
     fun goBack(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
     fun goHome(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
     fun openRecents(): Boolean = performGlobalAction(GLOBAL_ACTION_RECENTS)
     fun openNotifications(): Boolean = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
     fun openQuickSettings(): Boolean = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+
+    fun switchToPreviousApp(): Boolean {
+        val first = runCatching { performGlobalAction(GLOBAL_ACTION_RECENTS) }.getOrDefault(false)
+        if (!first) return false
+        mainHandler.postDelayed({
+            runCatching { performGlobalAction(GLOBAL_ACTION_RECENTS) }
+        }, 170L)
+        return true
+    }
+
+    fun isSplitScreenActive(): Boolean = runCatching {
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        val appWindows = windows.orEmpty().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        if (appWindows.size < 2) return@runCatching false
+        val rect = Rect()
+        appWindows.count { win ->
+            win.getBoundsInScreen(rect)
+            rect.width() > w * 0.25f && rect.height() > h * 0.2f
+        } >= 2
+    }.getOrDefault(false)
+
+    fun toggleSplitScreen(): Boolean {
+        return runCatching { performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) }.getOrDefault(false)
+    }
+
+    fun lockScreenAction(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching { performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) }.getOrDefault(false)
+        } else {
+            false
+        }
+    }
+
+    fun startAutoScroll(down: Boolean = true, maxSteps: Int = 25): Boolean {
+        autoScrollDown = down
+        autoScrollStepsRemaining = maxSteps.coerceIn(1, 40)
+        _isAutoScrolling.value = true
+        mainHandler.removeCallbacks(autoScrollRunnable)
+        mainHandler.postDelayed(autoScrollRunnable, 350L)
+        return true
+    }
+
+    fun stopAutoScroll() {
+        autoScrollStepsRemaining = 0
+        _isAutoScrolling.value = false
+        mainHandler.removeCallbacks(autoScrollRunnable)
+    }
 
     fun takeScreenshotAction(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -511,6 +592,18 @@ class OnyxScreenControlService : AccessibilityService() {
 
     fun swipeLeft(): Boolean = performSwipe(0.84f, 0.50f, 0.16f, 0.50f)
     fun swipeRight(): Boolean = performSwipe(0.16f, 0.50f, 0.84f, 0.50f)
+    fun scrollToTop(): Boolean {
+        val ok = tryNodeScroll(forward = false)
+        if (!ok) performSwipe(0.5f, 0.22f, 0.5f, 0.86f)
+        mainHandler.postDelayed({ performSwipe(0.5f, 0.22f, 0.5f, 0.86f) }, 260L)
+        return true
+    }
+    fun scrollToBottom(): Boolean {
+        val ok = tryNodeScroll(forward = true)
+        if (!ok) performSwipe(0.5f, 0.84f, 0.5f, 0.20f)
+        mainHandler.postDelayed({ performSwipe(0.5f, 0.84f, 0.5f, 0.20f) }, 260L)
+        return true
+    }
 
     private fun tryNodeScroll(forward: Boolean): Boolean {
         val root = getTargetWindowRoot() ?: return false
@@ -557,21 +650,21 @@ class OnyxScreenControlService : AccessibilityService() {
             lineTo(ex, ey)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 280L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 260L))
             .build()
-        return dispatchGesture(gesture, null, null)
+        return runCatching { dispatchGesture(gesture, null, null) }.getOrDefault(false)
     }
 
-    // ---- Tap by Number or Cross-Script Text ----
+    // ---- Tap / Double-Tap / Long-Press by Number or Cross-Script Text ----
 
-    fun tapByNumber(number: Int): TapActionResult {
+    fun tapByNumber(number: Int, doubleTap: Boolean = false, longPress: Boolean = false): TapActionResult {
         val nodes = _lastSnapshot.value.ifEmpty { scanCurrentScreen(force = true) }
         val target = nodes.firstOrNull { it.number == number }
             ?: return TapActionResult(false, "Badge #$number not found on current screen. Say \"show numbers\" to refresh.")
-        return executeSafeTap(target)
+        return executeSafeTap(target, doubleTap = doubleTap, longPress = longPress)
     }
 
-    fun tapByText(query: String): TapActionResult {
+    fun tapByText(query: String, doubleTap: Boolean = false, longPress: Boolean = false): TapActionResult {
         val clean = query.trim()
         if (clean.isEmpty()) return TapActionResult(false, "Tell me which button name to tap.")
 
@@ -611,10 +704,14 @@ class OnyxScreenControlService : AccessibilityService() {
 
         val node = nodes.firstOrNull { it.number == best.element.badgeNumber }
             ?: return TapActionResult(false, "Screen changed before tapping \"$clean\".")
-        return executeSafeTap(node)
+        return executeSafeTap(node, doubleTap = doubleTap, longPress = longPress)
     }
 
-    private fun executeSafeTap(node: LiveScreenNode): TapActionResult {
+    private fun executeSafeTap(
+        node: LiveScreenNode,
+        doubleTap: Boolean = false,
+        longPress: Boolean = false,
+    ): TapActionResult {
         val cx = node.bounds.exactCenterX()
         val cy = node.bounds.exactCenterY()
 
@@ -631,15 +728,29 @@ class OnyxScreenControlService : AccessibilityService() {
 
         showTapRipple(cx, cy, sensitive = false)
 
-        // Dispatch real tap gesture at the element center
+        // Dispatch real tap / long-press (600ms like Joyride) / double-tap gesture
+        val holdMs = if (longPress) 620L else 55L
         val path = Path().apply {
             moveTo(cx, cy)
-            lineTo(cx + 1f, cy + 1f)
+            lineTo(cx + 0.5f, cy + 0.5f)
         }
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 65L))
-            .build()
-        val dispatched = dispatchGesture(gesture, null, null)
+        val gestureBuilder = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, holdMs))
+        if (doubleTap && !longPress) {
+            val secondPath = Path().apply {
+                moveTo(cx, cy)
+                lineTo(cx + 0.5f, cy + 0.5f)
+            }
+            gestureBuilder.addStroke(GestureDescription.StrokeDescription(secondPath, 130L, 50L))
+        }
+        var dispatched = runCatching {
+            dispatchGesture(gestureBuilder.build(), null, null)
+        }.getOrDefault(false)
+
+        // Reliable fallback: if gesture dispatch fails, invoke AccessibilityNodeInfo ACTION_CLICK/ACTION_LONG_CLICK directly
+        if (!dispatched) {
+            dispatched = tryNodeClickFallback(node.bounds, longPress)
+        }
 
         // Refresh badges shortly after UI transition
         if (_isNumbersOverlayVisible.value) {
@@ -647,11 +758,58 @@ class OnyxScreenControlService : AccessibilityService() {
             mainHandler.postDelayed(refreshOverlayRunnable, 480L)
         }
 
+        val verb = when {
+            longPress -> "Long-pressed"
+            doubleTap -> "Double-tapped"
+            else -> "Tapped"
+        }
         return if (dispatched) {
-            TapActionResult(true, "Tapped \"${node.label}\" (#${node.number}).", nodeLabel = node.label)
+            TapActionResult(true, "$verb \"${node.label}\" (#${node.number}).", nodeLabel = node.label)
         } else {
             TapActionResult(false, "Could not tap \"${node.label}\" right now.")
         }
+    }
+
+    private fun tryNodeClickFallback(targetBounds: Rect, longPress: Boolean): Boolean {
+        val root = getTargetWindowRoot() ?: return false
+        return try {
+            val match = findNodeMatchingBounds(root, targetBounds, 0) ?: return false
+            try {
+                val action = if (longPress) {
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK
+                } else {
+                    AccessibilityNodeInfo.ACTION_CLICK
+                }
+                match.performAction(action)
+            } finally {
+                if (match !== root) recycleCompat(match)
+            }
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    private fun findNodeMatchingBounds(
+        node: AccessibilityNodeInfo,
+        target: Rect,
+        depth: Int,
+    ): AccessibilityNodeInfo? {
+        if (depth > MAX_SCAN_DEPTH) return null
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if ((node.isClickable || node.isLongClickable) &&
+            abs(rect.centerX() - target.centerX()) <= 20 &&
+            abs(rect.centerY() - target.centerY()) <= 20
+        ) {
+            return AccessibilityNodeInfo.obtain(node)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val hit = findNodeMatchingBounds(child, target, depth + 1)
+            recycleCompat(child)
+            if (hit != null) return hit
+        }
+        return null
     }
 
     // ---- Text Input (never touches password fields) ----
@@ -692,6 +850,64 @@ class OnyxScreenControlService : AccessibilityService() {
             }
         } finally {
             recycleCompat(root)
+        }
+    }
+
+    fun clearFocusedInput(): TapActionResult {
+        val root = getTargetWindowRoot() ?: return TapActionResult(false, "No active app window.")
+        return try {
+            val candidate = findEditableCandidate(root)
+                ?: return TapActionResult(false, "Tap a text box first, then say \"clear text\".")
+            try {
+                if (candidate.isPassword) {
+                    return TapActionResult(false, "Safety guard blocked modifying a password field.", blockedSensitive = true)
+                }
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                }
+                val ok = candidate.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                if (ok) TapActionResult(true, "Cleared text box.")
+                else TapActionResult(false, "Could not clear this text field.")
+            } finally {
+                if (candidate !== root) recycleCompat(candidate)
+            }
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    fun submitSafeImeAction(): TapActionResult {
+        val root = getTargetWindowRoot() ?: return TapActionResult(false, "No active app window.")
+        return try {
+            val candidate = findEditableCandidate(root)
+                ?: return TapActionResult(false, "No focused input box found.")
+            try {
+                if (candidate.isPassword) {
+                    return TapActionResult(false, "Safety guard blocked submitting a password field.", blockedSensitive = true)
+                }
+                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    candidate.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } else {
+                    false
+                }
+                if (ok) TapActionResult(true, "Submitted input.")
+                else TapActionResult(false, "Press Enter/Search on keyboard for this field.")
+            } finally {
+                if (candidate !== root) recycleCompat(candidate)
+            }
+        } finally {
+            recycleCompat(root)
+        }
+    }
+
+    private fun findEditableCandidate(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return when {
+            focused != null && focused.isEditable && !focused.isPassword -> focused
+            else -> {
+                if (focused != null) recycleCompat(focused)
+                findFirstEditable(root, 0)
+            }
         }
     }
 
@@ -934,6 +1150,15 @@ class OnyxScreenControlService : AccessibilityService() {
         }
     }
 
+    private fun isAppWindowPackage(pkg: String): Boolean {
+        if (pkg.isBlank() || pkg == packageName) return false
+        val lower = pkg.lowercase()
+        return lower != "com.android.systemui" &&
+            lower != "android" &&
+            !lower.contains("inputmethod") &&
+            !lower.contains("permissioncontroller")
+    }
+
     private fun getTargetWindowRoot(): AccessibilityNodeInfo? {
         // When ONYX HUD overlay is expanded, rootInActiveWindow points to Onyx/SystemUI instead of the app underneath.
         // Inspect interactive windows (flagRetrieveInteractiveWindows) to pick the topmost real application window.
@@ -949,7 +1174,7 @@ class OnyxScreenControlService : AccessibilityService() {
             for (window in appWindows) {
                 val root = runCatching { window.root }.getOrNull() ?: continue
                 val pkg = root.packageName?.toString().orEmpty()
-                if (pkg.isNotBlank() && pkg != packageName && pkg != "com.android.systemui") {
+                if (isAppWindowPackage(pkg)) {
                     return root
                 }
                 recycleCompat(root)
@@ -958,7 +1183,7 @@ class OnyxScreenControlService : AccessibilityService() {
 
         val fallback = rootInActiveWindow ?: return null
         val fallbackPkg = fallback.packageName?.toString().orEmpty()
-        return if (fallbackPkg != packageName && fallbackPkg != "com.android.systemui") {
+        return if (isAppWindowPackage(fallbackPkg)) {
             fallback
         } else {
             recycleCompat(fallback)
@@ -977,6 +1202,7 @@ class OnyxScreenControlService : AccessibilityService() {
         private const val TAG = "OnyxScreenCtrl"
         private const val MAX_SCAN_DEPTH = 16
         private const val MAX_NODES = 60
+        private const val AUTO_SCROLL_INTERVAL_MS = 3_600L
 
         private val _instance = MutableStateFlow<OnyxScreenControlService?>(null)
         val instance: StateFlow<OnyxScreenControlService?> = _instance.asStateFlow()
@@ -986,6 +1212,9 @@ class OnyxScreenControlService : AccessibilityService() {
 
         private val _isNumbersOverlayVisible = MutableStateFlow(false)
         val isNumbersOverlayVisible: StateFlow<Boolean> = _isNumbersOverlayVisible.asStateFlow()
+
+        private val _isAutoScrolling = MutableStateFlow(false)
+        val isAutoScrolling: StateFlow<Boolean> = _isAutoScrolling.asStateFlow()
 
         private val _lastSnapshot = MutableStateFlow<List<LiveScreenNode>>(emptyList())
         val lastSnapshot: StateFlow<List<LiveScreenNode>> = _lastSnapshot.asStateFlow()

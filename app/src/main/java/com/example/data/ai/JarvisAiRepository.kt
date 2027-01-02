@@ -31,6 +31,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -287,35 +288,51 @@ class HybridOnyxAiRepository(
         )
 
         var usedModel = PRIMARY_MODEL
-        val fullText = try {
-            runFirebaseWithFallback(
-                onModelSwitch = { usedModel = it },
-            ) { model ->
-                val acc = StringBuilder()
-                model.generateContentStream(prompt).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        acc.append(delta)
-                        emit(
-                            JarvisStreamChunk(
-                                intentTag = "GEMINI_FIREBASE",
-                                accumulatedSpeech = acc.toString(),
-                                accumulatedDsl = "SAY Streaming from $usedModel",
-                                safetySeverity = safetySeverity,
-                                confirmationToken = confirmationToken,
-                                systemAction = null,
-                                reasoningTrace = baseTrace + OnyxReasoningStep(
-                                    "Cloud",
-                                    "Firebase AI • $usedModel",
-                                    elapsedMs(tStart),
-                                ),
-                                taughtFact = null,
-                                isComplete = false,
-                            )
-                        )
+        val fullText = StringBuilder()
+        try {
+            val firebaseStream = channelFlow<Pair<String, String>> {
+                var activeModel = PRIMARY_MODEL
+                val resultText = runFirebaseWithFallback(
+                    onModelSwitch = { newModel ->
+                        activeModel = newModel
+                    },
+                ) { model ->
+                    val acc = StringBuilder()
+                    model.generateContentStream(prompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            acc.append(delta)
+                            send(activeModel to acc.toString())
+                        }
                     }
+                    acc.toString()
                 }
-                acc.toString()
+                if (resultText.isNotBlank()) {
+                    send(activeModel to resultText)
+                }
+            }
+
+            firebaseStream.collect { (modelName, accumulated) ->
+                usedModel = modelName
+                fullText.setLength(0)
+                fullText.append(accumulated)
+                emit(
+                    JarvisStreamChunk(
+                        intentTag = "GEMINI_FIREBASE",
+                        accumulatedSpeech = accumulated,
+                        accumulatedDsl = "SAY Streaming from $usedModel",
+                        safetySeverity = safetySeverity,
+                        confirmationToken = confirmationToken,
+                        systemAction = null,
+                        reasoningTrace = baseTrace + OnyxReasoningStep(
+                            "Cloud",
+                            "Firebase AI • $usedModel",
+                            elapsedMs(tStart),
+                        ),
+                        taughtFact = null,
+                        isComplete = false,
+                    )
+                )
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Firebase AI Logic timed out after fallback attempt", e)
@@ -342,7 +359,8 @@ class HybridOnyxAiRepository(
             return
         }
 
-        if (fullText.isBlank()) {
+        val finalReply = fullText.toString()
+        if (finalReply.isBlank()) {
             emitErrorChunk(
                 intentTag = "CLOUD_ERROR",
                 message = "Gemini returned an empty response. Please try rephrasing your question.",
@@ -356,7 +374,7 @@ class HybridOnyxAiRepository(
         emit(
             JarvisStreamChunk(
                 intentTag = "GEMINI_FIREBASE",
-                accumulatedSpeech = fullText,
+                accumulatedSpeech = finalReply,
                 accumulatedDsl = "SAY Reply from Firebase AI ($usedModel)\nDONE",
                 safetySeverity = safetySeverity,
                 confirmationToken = confirmationToken,
