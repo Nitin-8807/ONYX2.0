@@ -139,7 +139,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val memoryDao = database.learnedMemoryDao()
     private val prefsRepo = PreferencesRepository(application)
     private val secureKeyStore = SecureKeyStore(application)
-    val aiRepository: JarvisAiRepository = HybridOnyxAiRepository(secureKeyStore)
+    val aiRepository: JarvisAiRepository = HybridOnyxAiRepository(secureKeyStore, appContext)
     private val wakeWordManager: OnyxWakeWordManager = OnyxWakeWordManager(
         context = application,
         onWakeDetected = { trailing -> wakeOnyx(trailing) },

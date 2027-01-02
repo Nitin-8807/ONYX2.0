@@ -1,5 +1,6 @@
 package com.example.data.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.core.engine.OnyxIntentEngine
 import com.example.core.engine.OnyxSystemAction
@@ -9,6 +10,7 @@ import com.example.core.engine.SafetySeverity
 import com.example.core.model.CompanionPersona
 import com.example.core.model.OnyxReasoningStep
 import com.example.core.security.SecureKeyStore
+import com.example.core.security.ensureFirebaseInitialized
 import com.example.data.local.CloudAiMode
 import com.example.data.local.LearnedMemoryEntity
 import com.google.firebase.Firebase
@@ -101,6 +103,7 @@ interface JarvisAiRepository {
 
 class HybridOnyxAiRepository(
     private val secureKeyStore: SecureKeyStore,
+    private val appContext: Context? = null,
 ) : JarvisAiRepository {
 
     override val isLiveAiEnabled: Boolean = true
@@ -248,6 +251,26 @@ class HybridOnyxAiRepository(
         confirmationToken: String?,
     ) {
         val tStart = System.nanoTime()
+        val firebaseReady = appContext == null || ensureFirebaseInitialized(appContext)
+        if (!firebaseReady) {
+            if (secureKeyStore.hasGeminiApiKey()) {
+                streamFromCustomApiKey(
+                    prompt = prompt,
+                    baseTrace = baseTrace + OnyxReasoningStep("Cloud", "Firebase unavailable • Custom Key fallback", 1),
+                    safetySeverity = safetySeverity,
+                    confirmationToken = confirmationToken,
+                )
+            } else {
+                emitErrorChunk(
+                    intentTag = "FIREBASE_NOT_INIT",
+                    message = "Cloud AI (Firebase) is not initialized in this build yet. Reopen Onyx once, or add a Gemini API key in Settings → AI Brain.",
+                    baseTrace = baseTrace,
+                    safetySeverity = safetySeverity,
+                    confirmationToken = confirmationToken,
+                )
+            }
+            return
+        }
         val thinkingTrace = baseTrace + OnyxReasoningStep("Cloud", "Firebase AI Logic ($PRIMARY_MODEL)", 1)
         emit(
             JarvisStreamChunk(
@@ -691,6 +714,8 @@ class HybridOnyxAiRepository(
                 "Rate limit or quota reached (429). Please wait a moment and try again."
             "no internet" in lower || "unable to resolve host" in lower ->
                 "You appear to be offline. Onyx Local Brain commands still work without internet."
+            "firebaseapp is not initialized" in lower ->
+                "Cloud AI (Firebase) is not initialized yet. Reopen Onyx once, or add a Gemini API key in Settings → AI Brain."
             msg.isNotBlank() -> msg
             else -> "Cloud Gemini request failed. Please try again."
         }

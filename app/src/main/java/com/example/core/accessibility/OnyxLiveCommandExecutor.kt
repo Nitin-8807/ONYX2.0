@@ -428,6 +428,17 @@ object OnyxLiveCommandExecutor {
             }
         }
 
+        // 10. Bare badge number (e.g. "10" or "#10") when live snapshot badges exist
+        val bareNumMatch = Regex("^#?(\\d{1,2})$").find(lower)
+        bareNumMatch?.let { match ->
+            val num = match.groupValues[1].toIntOrNull()
+            if (num != null && num in 1..60 &&
+                OnyxScreenControlService.lastSnapshot.value.any { it.number == num }
+            ) {
+                return ParsedScreenCmd.TapNumber(num)
+            }
+        }
+
         return null
     }
 

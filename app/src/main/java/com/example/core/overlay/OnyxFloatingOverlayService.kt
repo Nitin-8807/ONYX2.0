@@ -63,6 +63,7 @@ import com.example.core.engine.OnyxSystemActionExecutor
 import com.example.core.engine.OnyxTelemetryProvider
 import com.example.core.engine.SafetyFloorAndTaintGuard
 import com.example.core.security.SecureKeyStore
+import com.example.core.security.ensureFirebaseInitialized
 import com.example.data.ai.HybridOnyxAiRepository
 import com.example.data.local.ConversationLogEntity
 import com.example.data.local.JarvisDatabase
@@ -142,7 +143,8 @@ class OnyxFloatingOverlayService : Service() {
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         prefsRepo = PreferencesRepository(this)
         database = JarvisDatabase.getInstance(this)
-        aiRepository = HybridOnyxAiRepository(SecureKeyStore(this))
+        ensureFirebaseInitialized(applicationContext)
+        aiRepository = HybridOnyxAiRepository(SecureKeyStore(this), applicationContext)
 
         createNotificationChannel()
         startForegroundSafely()
@@ -658,20 +660,9 @@ class OnyxFloatingOverlayService : Service() {
             setPadding(dp(10), dp(4), dp(10), dp(4))
             setOnClickListener { collapseChatBox() }
         }
-        val sleepBtn = TextView(this).apply {
-            text = "✕"
-            setTextColor(Color.parseColor("#FF7A7A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            setOnClickListener {
-                serviceScope.launch { prefsRepo.setSystemOverlayAutoStart(false) }
-                stopSelf()
-            }
-        }
         header.addView(eyeBtn)
         header.addView(openAppBtn)
         header.addView(closeBtn)
-        header.addView(sleepBtn)
         root.addView(header)
 
         // Messages ScrollView

@@ -22,6 +22,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.animation.DecelerateInterpolator
 import com.example.core.engine.CrossScriptMatcher
 import com.example.core.engine.SafetyFloorAndTaintGuard
@@ -132,8 +133,9 @@ class OnyxScreenControlService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        val pkgChanged = pkg.isNotBlank() && pkg != packageName && pkg != _currentPackage.value
-        if (pkg.isNotBlank() && pkg != packageName) {
+        val isIgnoredPkg = pkg.isBlank() || pkg == packageName || pkg == "com.android.systemui"
+        val pkgChanged = !isIgnoredPkg && pkg != _currentPackage.value
+        if (!isIgnoredPkg) {
             _currentPackage.value = pkg
         }
         val now = System.currentTimeMillis()
@@ -294,7 +296,7 @@ class OnyxScreenControlService : AccessibilityService() {
         }
         lastScanTimeMs = now
 
-        val root = rootInActiveWindow ?: return emptyList()
+        val root = getTargetWindowRoot() ?: return emptyList()
         val displayW = resources.displayMetrics.widthPixels
         val displayH = resources.displayMetrics.heightPixels
         val collected = mutableListOf<LiveScreenNode>()
@@ -302,7 +304,7 @@ class OnyxScreenControlService : AccessibilityService() {
 
         try {
             val activePkg = root.packageName?.toString().orEmpty()
-            if (activePkg.isNotBlank() && activePkg != packageName) {
+            if (activePkg.isNotBlank() && activePkg != packageName && activePkg != "com.android.systemui") {
                 _currentPackage.value = activePkg
             }
             walkTree(
@@ -511,7 +513,7 @@ class OnyxScreenControlService : AccessibilityService() {
     fun swipeRight(): Boolean = performSwipe(0.16f, 0.50f, 0.84f, 0.50f)
 
     private fun tryNodeScroll(forward: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = getTargetWindowRoot() ?: return false
         return try {
             val scrollable = findFirstScrollable(root, 0) ?: return false
             try {
@@ -658,7 +660,7 @@ class OnyxScreenControlService : AccessibilityService() {
         val safeText = SafetyFloorAndTaintGuard.audit(rawText).sanitizedText.take(240)
         if (safeText.isBlank()) return TapActionResult(false, "Nothing to type.")
 
-        val root = rootInActiveWindow ?: return TapActionResult(false, "No active window to type into.")
+        val root = getTargetWindowRoot() ?: return TapActionResult(false, "No active window to type into.")
         return try {
             val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             val candidate = when {
@@ -697,7 +699,7 @@ class OnyxScreenControlService : AccessibilityService() {
         if (!profile.hasAnyField()) {
             return FormFillResult(0, 0, "Save your non-sensitive Form Profile first in Settings → Form Profile & Quick Portals.")
         }
-        val root = rootInActiveWindow ?: return FormFillResult(0, 0, "No active form window detected.")
+        val root = getTargetWindowRoot() ?: return FormFillResult(0, 0, "No active form window detected.")
         var filled = 0
         var skippedSensitive = 0
         val filledFields = mutableListOf<String>()
@@ -756,7 +758,7 @@ class OnyxScreenControlService : AccessibilityService() {
             )
         }
 
-        val root = rootInActiveWindow ?: return TapActionResult(false, "No active window.")
+        val root = getTargetWindowRoot() ?: return TapActionResult(false, "No active window.")
         return try {
             val editNodes = mutableListOf<AccessibilityNodeInfo>()
             collectEditableNodes(root, 0, editNodes)
@@ -929,6 +931,38 @@ class OnyxScreenControlService : AccessibilityService() {
             simple.contains("Switch", ignoreCase = true) -> "Switch"
             simple.contains("CheckBox", ignoreCase = true) -> "Check"
             else -> "Item"
+        }
+    }
+
+    private fun getTargetWindowRoot(): AccessibilityNodeInfo? {
+        // When ONYX HUD overlay is expanded, rootInActiveWindow points to Onyx/SystemUI instead of the app underneath.
+        // Inspect interactive windows (flagRetrieveInteractiveWindows) to pick the topmost real application window.
+        val windowList = runCatching { windows }.getOrNull()
+        if (!windowList.isNullOrEmpty()) {
+            val appWindows = windowList
+                .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+                .sortedWith(
+                    compareByDescending<AccessibilityWindowInfo> { it.isActive }
+                        .thenByDescending { it.isFocused }
+                        .thenByDescending { it.layer }
+                )
+            for (window in appWindows) {
+                val root = runCatching { window.root }.getOrNull() ?: continue
+                val pkg = root.packageName?.toString().orEmpty()
+                if (pkg.isNotBlank() && pkg != packageName && pkg != "com.android.systemui") {
+                    return root
+                }
+                recycleCompat(root)
+            }
+        }
+
+        val fallback = rootInActiveWindow ?: return null
+        val fallbackPkg = fallback.packageName?.toString().orEmpty()
+        return if (fallbackPkg != packageName && fallbackPkg != "com.android.systemui") {
+            fallback
+        } else {
+            recycleCompat(fallback)
+            null
         }
     }
 
