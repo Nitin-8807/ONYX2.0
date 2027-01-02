@@ -62,12 +62,27 @@ class OnyxWakeWordManager(
     @Volatile private var isAwakeActive = false
     @Volatile private var isPausedForTts = false
     @Volatile private var wakePhrase: String = "hey onyx"
+    @Volatile private var loopGeneration: Long = 0L
+    @Volatile private var lastWakeTriggerMs: Long = 0L
     private var consecutiveErrors = 0
+    private var consecutiveVoskErrors = 0
     private var lastPartialHandled = ""
 
     private val restartRunnable = Runnable {
         if (shouldRunLoop && !isPausedForTts && !usingVoskEngine) {
             startAndroidRecognitionCycle()
+        }
+    }
+
+    private val voskRetryRunnable = Runnable {
+        if (shouldRunLoop && !isPausedForTts) {
+            val installedModelDir = VoskModelManager.getInstalledModelDir(appContext)
+            if (installedModelDir != null) {
+                startOrResumeVosk(installedModelDir)
+            } else {
+                onEngineChanged(ENGINE_ANDROID_FALLBACK)
+                startAndroidFallbackIfAvailable()
+            }
         }
     }
 
@@ -82,11 +97,21 @@ class OnyxWakeWordManager(
 
     fun refreshEngineLabel() {
         val label = when {
-            usingVoskEngine && voskService != null -> ENGINE_VOSK_ACTIVE
+            usingVoskEngine && voskService != null -> activeVoskLabel()
             VoskModelManager.isModelInstalled(appContext) -> ENGINE_VOSK_READY
             else -> ENGINE_ANDROID_FALLBACK
         }
         mainHandler.post { onEngineChanged(label) }
+    }
+
+    private fun activeVoskLabel(): String {
+        val lang = VoskModelManager.getInstalledLang(appContext)
+        return when (lang) {
+            VoskModelLang.EN_IN -> ENGINE_VOSK_EN_IN_ACTIVE
+            VoskModelLang.HI -> ENGINE_VOSK_HI_ACTIVE
+            VoskModelLang.EN_US -> ENGINE_VOSK_EN_ACTIVE
+            null -> ENGINE_VOSK_ACTIVE
+        }
     }
 
     fun pauseForSpeech(speaking: Boolean) {
@@ -110,8 +135,11 @@ class OnyxWakeWordManager(
 
     fun startLoop() {
         mainHandler.post {
+            loopGeneration++
             shouldRunLoop = true
             consecutiveErrors = 0
+            consecutiveVoskErrors = 0
+            mainHandler.removeCallbacks(voskRetryRunnable)
             val installedModelDir = VoskModelManager.getInstalledModelDir(appContext)
             if (installedModelDir != null) {
                 startOrResumeVosk(installedModelDir)
@@ -124,14 +152,41 @@ class OnyxWakeWordManager(
 
     fun stopLoop() {
         mainHandler.post {
+            loopGeneration++
             shouldRunLoop = false
             mainHandler.removeCallbacks(restartRunnable)
+            mainHandler.removeCallbacks(voskRetryRunnable)
             stopAndroidRecognizerSafely()
             if (usingVoskEngine) {
                 runCatching { voskService?.setPause(true) }
             }
             onPartialText("")
             onListeningChanged(false)
+        }
+    }
+
+    /**
+     * Fully stops and destroys Vosk SpeechService/Model + Android SpeechRecognizer so the
+     * hardware AudioRecord handle and ~42 MB RAM model are immediately freed during
+     * MAIN_APP <-> FLOATING_OVERLAY mic handoff.
+     */
+    fun releaseAudioForHandoff() {
+        val gen = ++loopGeneration
+        shouldRunLoop = false
+        mainHandler.post {
+            mainHandler.removeCallbacks(restartRunnable)
+            mainHandler.removeCallbacks(voskRetryRunnable)
+            stopAndroidRecognizerSafely()
+            onPartialText("")
+            onListeningChanged(false)
+        }
+        ioScope.launch {
+            voskMutex.withLock {
+                // Only tear down if no newer startLoop() reclaimed ownership meanwhile.
+                if (loopGeneration == gen || !shouldRunLoop) {
+                    releaseVoskObjectsUnsafe()
+                }
+            }
         }
     }
 
@@ -206,25 +261,31 @@ class OnyxWakeWordManager(
     private fun startOrResumeVosk(modelDir: File) {
         // Stop Android fallback immediately so mic is free for Vosk AudioRecord.
         mainHandler.removeCallbacks(restartRunnable)
+        mainHandler.removeCallbacks(voskRetryRunnable)
         stopAndroidRecognizerSafely()
 
         val existingService = voskService
         if (usingVoskEngine && existingService != null) {
             runCatching { existingService.setPause(isPausedForTts) }
-            onEngineChanged(ENGINE_VOSK_ACTIVE)
+            onEngineChanged(activeVoskLabel())
             onListeningChanged(!isPausedForTts)
             return
         }
 
+        val myGen = loopGeneration
         onEngineChanged(ENGINE_VOSK_LOADING)
         ioScope.launch {
             val startResult = voskMutex.withLock {
                 try {
-                    if (!shouldRunLoop) return@withLock Result.success(false)
+                    if (!shouldRunLoop || myGen != loopGeneration) return@withLock Result.success(false)
                     // Dispose stale instances if any
                     releaseVoskObjectsUnsafe()
 
                     val model = Model(modelDir.absolutePath)
+                    if (!shouldRunLoop || myGen != loopGeneration) {
+                        runCatching { model.close() }
+                        return@withLock Result.success(false)
+                    }
                     val recognizer = Recognizer(model, SAMPLE_RATE_HZ)
                     val service = SpeechService(recognizer, SAMPLE_RATE_HZ)
 
@@ -246,8 +307,10 @@ class OnyxWakeWordManager(
             }
 
             withContext(Dispatchers.Main) {
+                if (myGen != loopGeneration) return@withContext
                 if (startResult.isSuccess && startResult.getOrDefault(false)) {
-                    onEngineChanged(ENGINE_VOSK_ACTIVE)
+                    consecutiveVoskErrors = 0
+                    onEngineChanged(activeVoskLabel())
                     onListeningChanged(!isPausedForTts && shouldRunLoop)
                 } else if (startResult.isFailure && shouldRunLoop) {
                     onEngineChanged(ENGINE_ANDROID_FALLBACK)
@@ -290,6 +353,17 @@ class OnyxWakeWordManager(
                         lastPartialHandled = text
                         onPartialText(text)
                     }
+                } else {
+                    // Instant wake-word detection on partial speech (no waiting for long silence!)
+                    val wakeMatch = matchWakeWord(text)
+                    val now = System.currentTimeMillis()
+                    if (wakeMatch != null && now - lastWakeTriggerMs > WAKE_DEBOUNCE_MS) {
+                        lastWakeTriggerMs = now
+                        isAwakeActive = true
+                        lastPartialHandled = ""
+                        onPartialText("")
+                        onWakeDetected(null)
+                    }
                 }
             }
         }
@@ -321,8 +395,23 @@ class OnyxWakeWordManager(
             mainHandler.post {
                 onPartialText("")
                 onListeningChanged(false)
-                if (shouldRunLoop) {
-                    onErrorMessage("Vosk paused: ${exception?.message ?: "audio error"}")
+                if (!shouldRunLoop) return@post
+                consecutiveVoskErrors++
+                val retryGen = loopGeneration
+                ioScope.launch {
+                    shutdownVoskLocked()
+                    withContext(Dispatchers.Main) {
+                        if (!shouldRunLoop || retryGen != loopGeneration || isPausedForTts) return@withContext
+                        if (consecutiveVoskErrors <= 3) {
+                            onErrorMessage("Vosk reconnecting… (${exception?.message ?: "audio busy"})")
+                            mainHandler.removeCallbacks(voskRetryRunnable)
+                            mainHandler.postDelayed(voskRetryRunnable, 1_800L)
+                        } else {
+                            onEngineChanged(ENGINE_ANDROID_FALLBACK)
+                            onErrorMessage("Vosk mic busy — switched to fallback listener.")
+                            startAndroidFallbackIfAvailable()
+                        }
+                    }
                 }
             }
         }
@@ -462,8 +551,16 @@ class OnyxWakeWordManager(
                 ?.firstOrNull()
                 ?.trim()
                 .orEmpty()
-            if (partial.isNotEmpty() && isAwakeActive) {
+            if (partial.isEmpty()) return
+            if (isAwakeActive) {
                 onPartialText(partial)
+            } else {
+                val now = System.currentTimeMillis()
+                if (matchWakeWord(partial) != null && now - lastWakeTriggerMs > WAKE_DEBOUNCE_MS) {
+                    lastWakeTriggerMs = now
+                    isAwakeActive = true
+                    onWakeDetected(null)
+                }
             }
         }
 
@@ -474,6 +571,7 @@ class OnyxWakeWordManager(
 
     private fun handleTranscript(raw: String) {
         val lower = raw.lowercase(Locale.ROOT).trim()
+        val now = System.currentTimeMillis()
 
         if (isAwakeActive) {
             if (matchesSleepPhrase(lower)) {
@@ -481,13 +579,19 @@ class OnyxWakeWordManager(
                 onSleepDetected()
                 return
             }
-            val cleaned = stripWakePrefix(raw) ?: raw
+            val stripped = stripWakePrefix(raw)
+            // If user just triggered wake word via partial result a moment ago, swallow bare duplicate wake word
+            if (stripped != null && stripped.isBlank() && now - lastWakeTriggerMs <= WAKE_DEBOUNCE_MS) {
+                return
+            }
+            val cleaned = stripped ?: raw
             if (cleaned.isNotBlank()) {
                 onCommandHeard(cleaned)
             }
         } else {
             val wakeMatch = matchWakeWord(raw)
             if (wakeMatch != null) {
+                lastWakeTriggerMs = now
                 isAwakeActive = true
                 onWakeDetected(wakeMatch.takeIf { it.isNotBlank() })
             }
@@ -495,24 +599,67 @@ class OnyxWakeWordManager(
     }
 
     private fun matchWakeWord(raw: String): String? {
-        val lower = raw.lowercase(Locale.ROOT)
+        val lower = raw.lowercase(Locale.ROOT).trim()
         val candidates = linkedSetOf(
             wakePhrase,
+            // English & phonetic variants heard by Vosk EN small model
             "hey onyx",
             "ok onyx",
             "hello onyx",
+            "hi onyx",
+            "he onyx",
+            "hay onyx",
+            "a onyx",
+            "hey onix",
+            "ok onix",
+            "hey onx",
+            "hey on ex",
             "onyx",
+            "onix",
+            "honics",
+            "on ex",
+            "on ix",
+            "annex",
             "hey jarvis",
+            "ok jarvis",
+            "hello jarvis",
             "jarvis",
+            "jarves",
+            // Devanagari phonetic variants heard by Vosk Hindi small model (vosk-model-small-hi-0.22)
             "हे ओनिक्स",
+            "ओके ओनिक्स",
+            "है ओनिक्स",
+            "हाय ओनिक्स",
+            "ए ओनिक्स",
+            "हे ऑनिक्स",
+            "हे आनिक्स",
             "ओनिक्स",
+            "ऑनिक्स",
+            "आनिक्स",
+            "आनेक्स",
+            "अनेक्स",
+            "ओनिख्स",
+            "ऑन एक्स",
+            "ओनिस",
+            "हे जार्विस",
+            "ओके जार्विस",
+            "हे जरविस",
             "जार्विस",
+            "जरविस",
+            "जर्विस",
         ).filter { it.isNotBlank() }
 
         for (phrase in candidates) {
-            val idx = lower.indexOf(phrase)
-            if (idx >= 0) {
-                val after = raw.substring(idx + phrase.length).trim(' ', ',', '.', '!', '?')
+            val isAscii = phrase.all { it.code < 128 }
+            val matchIdx = if (isAscii && phrase.length <= 6) {
+                val regex = Regex("""\b${Regex.escape(phrase)}\b""", RegexOption.IGNORE_CASE)
+                regex.find(lower)?.range?.first ?: -1
+            } else {
+                lower.indexOf(phrase)
+            }
+            if (matchIdx >= 0) {
+                val after = raw.substring((matchIdx + phrase.length).coerceAtMost(raw.length))
+                    .trim(' ', ',', '.', '!', '?')
                 return after
             }
         }
@@ -520,11 +667,40 @@ class OnyxWakeWordManager(
     }
 
     private fun stripWakePrefix(raw: String): String? {
-        val lower = raw.lowercase(Locale.ROOT)
-        val candidates = listOf(wakePhrase, "hey onyx", "ok onyx", "onyx", "jarvis", "हे ओनिक्स", "ओनिक्स")
+        val lower = raw.lowercase(Locale.ROOT).trim()
+        val candidates = listOf(
+            wakePhrase,
+            "hey onyx",
+            "ok onyx",
+            "hello onyx",
+            "hi onyx",
+            "hey onix",
+            "hey on ex",
+            "onyx",
+            "onix",
+            "honics",
+            "hey jarvis",
+            "ok jarvis",
+            "jarvis",
+            "हे ओनिक्स",
+            "हे ऑनिक्स",
+            "है ओनिक्स",
+            "हाय ओनिक्स",
+            "ए ओनिक्स",
+            "ओके ओनिक्स",
+            "ओनिक्स",
+            "ऑनिक्स",
+            "आनिक्स",
+            "अनेक्स",
+            "ऑन एक्स",
+            "हे जार्विस",
+            "जार्विस",
+            "जरविस",
+            "जर्विस",
+        ).filter { it.isNotBlank() }
         for (phrase in candidates) {
             if (lower.startsWith(phrase)) {
-                return raw.substring(phrase.length).trim(' ', ',', '.', '!', '?')
+                return raw.substring(phrase.length.coerceAtMost(raw.length)).trim(' ', ',', '.', '!', '?')
             }
         }
         return null
@@ -533,8 +709,12 @@ class OnyxWakeWordManager(
     companion object {
         private const val TAG = "OnyxWakeWord"
         private const val SAMPLE_RATE_HZ = 16000.0f
+        private const val WAKE_DEBOUNCE_MS = 2_500L
 
         const val ENGINE_VOSK_ACTIVE = "Vosk Offline (No Beep)"
+        const val ENGINE_VOSK_EN_IN_ACTIVE = "Vosk IN Offline (No Beep)"
+        const val ENGINE_VOSK_HI_ACTIVE = "Vosk HI Offline (No Beep)"
+        const val ENGINE_VOSK_EN_ACTIVE = "Vosk EN Offline (No Beep)"
         const val ENGINE_VOSK_READY = "Vosk Ready (No Beep)"
         const val ENGINE_VOSK_LOADING = "Loading Vosk…"
         const val ENGINE_ANDROID_FALLBACK = "Android Fallback (May Beep)"

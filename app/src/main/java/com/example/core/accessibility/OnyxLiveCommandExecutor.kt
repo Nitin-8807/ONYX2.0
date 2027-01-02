@@ -90,7 +90,12 @@ object OnyxLiveCommandExecutor {
         rawPrompt: String,
         formProfile: OnyxFormProfile = OnyxFormProfile(),
     ): LiveCommandResult {
-        val cleaned = normalizeDigits(rawPrompt.trim())
+        val digitNormalized = normalizeDigits(rawPrompt.trim())
+        val cleaned = if (isFreeTextInputCommand(digitNormalized)) {
+            digitNormalized
+        } else {
+            normalizeDevanagariToHinglish(digitNormalized)
+        }
         val lower = cleaned.lowercase().trim(' ', '.', '!', '?', ',')
 
         // ---- 0. Direct Intent Actions (work even WITHOUT AccessibilityService!) ----
@@ -683,4 +688,129 @@ object OnyxLiveCommandExecutor {
         }
         return sb.toString()
     }
+
+    private fun isFreeTextInputCommand(input: String): Boolean {
+        val lower = input.trim().lowercase()
+        return lower.startsWith("type ") ||
+            lower.startsWith("write ") ||
+            lower.startsWith("enter ") ||
+            lower.startsWith("likho ") ||
+            lower.startsWith("लिखो ") ||
+            lower.startsWith("टाइप ")
+    }
+
+    /**
+     * Maps common Devanagari speech transcriptions produced by Vosk Hindi (vosk-model-small-hi-0.22)
+     * into Hinglish/English command tokens so users can speak naturally in Hindi/Hinglish and still
+     * trigger app launches, YouTube/music, Aadhaar, volume, scroll, tap, and window actions.
+     */
+    private fun normalizeDevanagariToHinglish(input: String): String {
+        if (input.none { it in '\u0900'..'\u097F' }) return input
+        var out = input
+        for ((dev, latin) in devanagariCommandMap) {
+            if (dev in out) {
+                out = out.replace(dev, latin)
+            }
+        }
+        return out.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private val devanagariCommandMap: List<Pair<String, String>> = listOf(
+        // Multi-word phrases first so they match before single words
+        "आधार कार्ड डाउनलोड" to "aadhaar download",
+        "आधार डाउनलोड" to "aadhaar download",
+        "आवाज़ बढ़ाओ" to "volume up",
+        "आवाज बढ़ाओ" to "volume up",
+        "आवाज़ कम करो" to "volume down",
+        "आवाज कम करो" to "volume down",
+        "आवाज़ कम" to "volume down",
+        "आवाज कम" to "volume down",
+        "आवाज़ फुल" to "volume full",
+        "आवाज फुल" to "volume full",
+        "आवाज़ बंद" to "mute",
+        "आवाज बंद" to "mute",
+        "स्क्रॉल डाउन" to "scroll down",
+        "स्क्रॉल अप" to "scroll up",
+        "नीचे जाओ" to "scroll down",
+        "ऊपर जाओ" to "scroll up",
+        "स्क्रीन पढ़ो" to "read screen",
+        "रीड स्क्रीन" to "read screen",
+        "नंबर दिखाओ" to "show numbers",
+        "शो नंबर्स" to "show numbers",
+        "नंबर हटाओ" to "hide numbers",
+        "नंबर छुपाओ" to "hide numbers",
+        "फॉर्म भरो" to "fill form",
+        "फिल फॉर्म" to "fill form",
+        "स्प्लिट स्क्रीन" to "split screen",
+        "लॉक स्क्रीन" to "lock screen",
+        "ओपन करो" to "kholo",
+        "प्ले करो" to "play",
+        "सर्च करो" to "search karo",
+        "बंद करो" to "stop",
+        "टैप करो" to "tap",
+        "क्लिक करो" to "click",
+        "लो फाई" to "lo fi",
+        "लोफाई" to "lofi",
+        // Apps & portals
+        "यूट्यूब" to "youtube",
+        "स्पॉटिफाई" to "spotify",
+        "व्हाट्सएप" to "whatsapp",
+        "वाट्सऐप" to "whatsapp",
+        "इंस्टाग्राम" to "instagram",
+        "टेलीग्राम" to "telegram",
+        "ब्राउज़र" to "browser",
+        "ब्राउजर" to "browser",
+        "क्रोम" to "chrome",
+        "गूगल" to "google",
+        "जीमेल" to "gmail",
+        "मैप्स" to "maps",
+        "कैमरा" to "camera",
+        "कैलकुलेटर" to "calculator",
+        "सेटिंग्स" to "settings",
+        "सेटिंग" to "settings",
+        "डिजीलॉकर" to "digilocker",
+        "परिवहन" to "parivahan",
+        "आधार" to "aadhaar",
+        // Media & content
+        "म्यूज़िक" to "music",
+        "म्यूजिक" to "music",
+        "संगीत" to "music",
+        "गाना" to "gaana",
+        "गाने" to "songs",
+        "सॉन्ग" to "song",
+        "भजन" to "bhajan",
+        "रील्स" to "reels",
+        "रील" to "reel",
+        "शॉर्ट्स" to "shorts",
+        "वीडियो" to "video",
+        // Actions & controls
+        "वॉल्यूम" to "volume",
+        "म्यूट" to "mute",
+        "अनम्यूट" to "unmute",
+        "खोलो" to "kholo",
+        "ओपन" to "open",
+        "लगाओ" to "lagao",
+        "बजाओ" to "bajao",
+        "चलाओ" to "chalao",
+        "सुनाओ" to "sunao",
+        "पॉज़" to "pause",
+        "पॉज" to "pause",
+        "रोको" to "roko",
+        "अगला" to "next",
+        "नेक्स्ट" to "next",
+        "पिछला" to "previous",
+        "स्क्रीनशॉट" to "screenshot",
+        "नोटिफिकेशन" to "notifications",
+        "वापस" to "back",
+        "बैक" to "back",
+        "होम" to "home",
+        "नीचे" to "scroll down",
+        "ऊपर" to "scroll up",
+        "टैप" to "tap",
+        "टेप" to "tap",
+        "क्लिक" to "click",
+        "दबाओ" to "dabao",
+        "नंबर" to "number",
+        "डाउनलोड" to "download",
+    )
 }

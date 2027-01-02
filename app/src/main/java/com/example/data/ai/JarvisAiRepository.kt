@@ -11,6 +11,7 @@ import com.example.core.model.CompanionPersona
 import com.example.core.model.OnyxReasoningStep
 import com.example.core.security.SecureKeyStore
 import com.example.core.security.ensureFirebaseInitialized
+import com.example.core.security.getFirebaseInitDiagnostic
 import com.example.data.local.CloudAiMode
 import com.example.data.local.LearnedMemoryEntity
 import com.google.firebase.Firebase
@@ -262,9 +263,10 @@ class HybridOnyxAiRepository(
                     confirmationToken = confirmationToken,
                 )
             } else {
+                val diag = appContext?.let { getFirebaseInitDiagnostic(it) } ?: "unknown"
                 emitErrorChunk(
                     intentTag = "FIREBASE_NOT_INIT",
-                    message = "Cloud AI (Firebase) is not initialized in this build yet. Reopen Onyx once, or add a Gemini API key in Settings → AI Brain.",
+                    message = "Cloud AI (Firebase) not initialized: $diag Reopen Onyx or add a Gemini API key in Settings → AI Brain.",
                     baseTrace = baseTrace,
                     safetySeverity = safetySeverity,
                     confirmationToken = confirmationToken,

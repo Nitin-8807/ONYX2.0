@@ -114,6 +114,15 @@ class MainActivity : ComponentActivity() {
         viewModel.syncWakeLoopWithLifecycle(isForeground = true, hasMicPermission = hasMic)
     }
 
+    override fun onPause() {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.syncWakeLoopWithLifecycle(isForeground = false, hasMicPermission = hasMic)
+        super.onPause()
+    }
+
     private fun handleAssistantLaunch(launchIntent: Intent?) {
         val action = launchIntent?.action
         val startAwakeExtra = launchIntent?.getBooleanExtra(

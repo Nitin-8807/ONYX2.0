@@ -129,6 +129,7 @@ class OnyxFloatingOverlayService : Service() {
     private var voiceController: VoiceController? = null
     private var triggerEngine: OnyxProactiveTriggerEngine? = null
     private var isLiveVoiceOn = false
+    private var isBackgroundWakeArmed = false
     private var explicitlyStopped = false
     private var pendingConfirmAction: OnyxSystemAction? = null
     private var pendingConfirmBtn: TextView? = null
@@ -181,11 +182,22 @@ class OnyxFloatingOverlayService : Service() {
         ).also { it.start() }
         serviceScope.launch {
             VoiceMicCoordinator.owner.collect { owner ->
-                if (owner == MicOwner.MAIN_APP && isLiveVoiceOn) {
-                    isLiveVoiceOn = false
-                    wakeWordManager?.stopLoop()
-                    updateMicButtonVisual(active = false)
-                    statusTextView?.text = "Mic moved to Onyx app • Tap 🎤 to resume"
+                when (owner) {
+                    MicOwner.MAIN_APP -> {
+                        if (isLiveVoiceOn || isBackgroundWakeArmed || wakeWordManager != null) {
+                            isLiveVoiceOn = false
+                            isBackgroundWakeArmed = false
+                            wakeWordManager?.releaseAudioForHandoff()
+                            updateMicButtonVisual(active = false)
+                            statusTextView?.text = "Mic active in Onyx app"
+                        }
+                    }
+                    MicOwner.NONE -> {
+                        if (!explicitlyStopped && !isLiveVoiceOn && !isBackgroundWakeArmed) {
+                            maybeStartBackgroundWakeWord()
+                        }
+                    }
+                    MicOwner.FLOATING_OVERLAY -> Unit
                 }
             }
         }
@@ -332,6 +344,7 @@ class OnyxFloatingOverlayService : Service() {
                 Manifest.permission.RECORD_AUDIO,
             ) == PackageManager.PERMISSION_GRANTED
             if (prefs.wakeWordEnabled && hasMic && VoiceMicCoordinator.owner.value != MicOwner.MAIN_APP) {
+                isBackgroundWakeArmed = true
                 VoiceMicCoordinator.claim(MicOwner.FLOATING_OVERLAY)
                 ensureOverlayVoiceReady()
                 wakeWordManager?.setWakePhrase(prefs.wakePhrase)
@@ -927,18 +940,43 @@ class OnyxFloatingOverlayService : Service() {
             context = applicationContext,
             onWakeDetected = { trailing ->
                 isLiveVoiceOn = true
+                isBackgroundWakeArmed = true
                 updateMicButtonVisual(active = true)
-                if (!trailing.isNullOrBlank()) sendOverlayPrompt(trailing)
+                orbCanvasView?.setOrbVisualState(OnyxOrbState.LISTENING)
+                statusTextView?.text = "Onyx awake • Listening…"
+                if (!isExpanded) {
+                    showOrbPill("Onyx awake • Listening…", accentHex = "#00E676", durationMs = 3_500L) {
+                        expandChatBox()
+                    }
+                }
+                if (!trailing.isNullOrBlank()) {
+                    sendOverlayPrompt(trailing)
+                } else {
+                    serviceScope.launch {
+                        val prefs = prefsRepo.preferences.first()
+                        if (prefs.ttsEnabled) {
+                            voiceController?.speak("Yes, listening.")
+                        }
+                    }
+                }
             },
             onCommandHeard = { cmd ->
                 sendOverlayPrompt(cmd)
             },
             onSleepDetected = {
                 isLiveVoiceOn = false
-                wakeWordManager?.stopLoop()
                 updateMicButtonVisual(active = false)
-                statusTextView?.text = "Sleeping • Tap 🎤 anytime"
+                orbCanvasView?.setOrbVisualState(OnyxOrbState.IDLE)
+                statusTextView?.text = "Sleeping • Say wake phrase or tap 🎤"
                 collapseChatBox()
+                serviceScope.launch {
+                    val keepWake = prefsRepo.preferences.first().wakeWordEnabled
+                    if (!keepWake) {
+                        isBackgroundWakeArmed = false
+                        wakeWordManager?.releaseAudioForHandoff()
+                        VoiceMicCoordinator.release(MicOwner.FLOATING_OVERLAY)
+                    }
+                }
             },
             onPartialText = { partial ->
                 if (partial.isNotBlank()) {
@@ -946,7 +984,7 @@ class OnyxFloatingOverlayService : Service() {
                 }
             },
             onListeningChanged = { listening ->
-                orbCanvasView?.setAwakeVisual(listening || isExpanded)
+                orbCanvasView?.setAwakeVisual(listening && (isLiveVoiceOn || isExpanded))
             },
             onErrorMessage = { msg ->
                 statusTextView?.text = msg
@@ -955,6 +993,8 @@ class OnyxFloatingOverlayService : Service() {
             onEngineChanged = { engineLabel ->
                 if (isLiveVoiceOn) {
                     statusTextView?.text = "$engineLabel • Listening…"
+                } else if (isBackgroundWakeArmed) {
+                    statusTextView?.text = "$engineLabel • Wake armed"
                 }
             },
         )

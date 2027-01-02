@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -92,6 +94,7 @@ import com.example.ui.theme.CoralFlare
 import com.example.ui.theme.EmeraldPulse
 import com.example.ui.theme.SolarAmber
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     uiState: JarvisUiState,
@@ -348,17 +351,18 @@ fun SettingsScreen(
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = if (uiState.voskModelInstalled) {
-                        "Installed: ${uiState.voskInstalledLangLabel ?: "Ready"} • Continuous listening is 100% silent & offline (zero beep)."
+                        "Installed: ${uiState.voskInstalledLangLabel ?: "Ready"} • Silent offline listening (Indian EN ~36 MB works best for Hinglish)."
                     } else {
-                        "Download once (~40 MB) to stop repeated Android mic beeps completely and listen offline."
+                        "Download once (~36–42 MB) to stop Android mic beeps. Pick Indian EN for Hinglish & Indian accent."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     VoskModelLang.entries.forEach { lang ->
                         FilterChip(
@@ -372,9 +376,7 @@ fun SettingsScreen(
                                     maxLines = 1,
                                 )
                             },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("vosk_lang_${lang.name.lowercase()}"),
+                            modifier = Modifier.testTag("vosk_lang_${lang.name.lowercase()}"),
                         )
                     }
                 }

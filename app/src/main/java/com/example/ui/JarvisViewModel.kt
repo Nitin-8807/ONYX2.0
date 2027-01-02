@@ -239,7 +239,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             VoiceMicCoordinator.owner.collect { owner ->
                 if (owner == MicOwner.FLOATING_OVERLAY) {
-                    wakeWordManager.stopLoop()
+                    wakeWordManager.releaseAudioForHandoff()
                     _uiState.update { it.copy(isWakeListening = false) }
                 }
             }
@@ -1012,8 +1012,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncWakeLoopWithLifecycle(isForeground: Boolean, hasMicPermission: Boolean) {
         if (!isForeground) {
-            if (!preferences.value.wakeWordEnabled && !_uiState.value.isAwakeActive) {
-                wakeWordManager.stopLoop()
+            if (OnyxFloatingOverlayService.isRunning.value && SystemOverlayHelper.canDrawOverlays(appContext)) {
+                // Immediately release AudioRecord & model so the always-on orb takes over seamlessly.
+                wakeWordManager.releaseAudioForHandoff()
+                _uiState.update { it.copy(isWakeListening = false) }
+                VoiceMicCoordinator.release(MicOwner.MAIN_APP)
+            } else if (!preferences.value.wakeWordEnabled && !_uiState.value.isAwakeActive) {
+                wakeWordManager.releaseAudioForHandoff()
+                VoiceMicCoordinator.release(MicOwner.MAIN_APP)
             }
             return
         }

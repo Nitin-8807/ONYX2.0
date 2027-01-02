@@ -16,6 +16,12 @@ enum class VoskModelLang(
     val downloadUrl: String,
     val folderName: String,
 ) {
+    EN_IN(
+        label = "Indian EN",
+        sizeLabel = "~36 MB",
+        downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip",
+        folderName = "vosk-model-small-en-in-0.4",
+    ),
     EN_US(
         label = "English",
         sizeLabel = "~40 MB",
